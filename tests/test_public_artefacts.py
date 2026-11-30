@@ -98,9 +98,20 @@ def test_no_tracked_manifest_shard_carries_this_machines_identity():
     assert shards, "no tracked manifest shard found; the guard would be vacuous"
     user, host = getpass.getuser().lower(), socket.gethostname().lower()
     assert not [t for t in tracked if user in t.lower()], "a tracked manifest file is named after the local user"
+    # A tracked shard that is no longer ON DISK is a different fact from one that carries the name, and
+    # reporting the second for the first is this repository's recurring defect. `manifest.quarantine_tombstones`
+    # CONSOLIDATES: it rewrites every live shard into one, so tombstoning a row deletes the tracked shard that
+    # held it from the working tree. Seen 2026-11-30, when eight drops removed `corpus-compact.parquet` and this
+    # guard raised a duckdb IOException instead of saying so. The rows are not lost -- they are in the new
+    # shard, which this guard checks like any other -- so the absent path is reported, not failed on.
+    absent = [t for t in shards if not (REPO / t).exists()]
+    present = [t for t in shards if (REPO / t).exists()]
+    assert present, (f"every tracked manifest shard is missing from the working tree ({absent}); the guard "
+                     f"would be vacuous. Consolidation removes a tracked shard — commit the new one or "
+                     f"restore the old.")
     con = duckdb.connect()
     try:
-        for t in shards:
+        for t in present:
             cols = {r[0] for r in con.execute(f"DESCRIBE SELECT * FROM read_parquet('{(REPO / t).as_posix()}')").fetchall()}
             for col, me in (("contributor", user), ("host", host)):
                 if col not in cols:
@@ -110,3 +121,50 @@ def test_no_tracked_manifest_shard_carries_this_machines_identity():
                 assert me not in vals, f"{t} carries this machine's {col}"
     finally:
         con.close()
+
+
+# ---------------------------------------------------------------------------------------------------------
+# PRIV-1(d), 2026-11-30: the WRITER, not just the artefact it already wrote
+# ---------------------------------------------------------------------------------------------------------
+
+def test_the_contributor_and_host_stamps_are_pseudonyms():
+    """e8203b5 pseudonymised the shipped shards and left the writer stamping `getpass.getuser()`, so 225 local
+    rows and a public shard FILENAME carried the name again. A cleanup of the output of a writer that keeps
+    regenerating the value is not a fix, so this pins the writer."""
+    from cellarium import provenance
+    user = provenance._local_user() or ""
+    assert user, "this machine has no local user, so the guard cannot be exercised"
+    for value in (provenance.contributor_id(), provenance.host_id()):
+        assert user.lower() not in value.lower(), value
+        assert value.split("-")[-1] != "", value
+    # stable: a token that changed between calls would split one contributor into many
+    assert provenance.contributor_id() == provenance.contributor_id()
+    assert provenance.contributor_id("alice") != provenance.contributor_id("bob")
+    assert provenance.contributor_id(None).endswith("unknown") or provenance.contributor_id(None)
+
+
+def test_no_manifest_shard_name_is_built_from_the_local_username():
+    """One function owns the shard filename, so a new write site cannot reintroduce the name. `getpass` is gone
+    from the module entirely — the import included, because an unused import invites the next use."""
+    import re
+
+    from cellarium import manifest
+    src = (REPO / "src" / "cellarium" / "manifest.py").read_text(encoding="utf-8")
+    assert "getpass" not in src, "manifest.py reaches for getpass again"
+    assert re.search(r"def _shard_owner", src), "the single owner of shard names is gone"
+    user = (manifest._prov._local_user() or "").lower()
+    assert user and user not in manifest._shard_owner().lower()
+
+
+def test_no_local_manifest_shard_carries_the_username_in_its_name():
+    """The public copy was `<user>-compact.parquet`; the local one that produced it is the thing to keep clean.
+
+    `rglob`, not `glob`: the first version of this test globbed the top level only and missed eight files the
+    tombstone quarantine had just written into `data/manifest/dropped/` with the username in their names --
+    a directory that IS tracked. A guard that does not look where the writer writes is decoration."""
+    from cellarium import manifest
+    user = (manifest._prov._local_user() or "").lower()
+    assert user, "no local user on this machine, so the guard cannot be exercised"
+    named = [str(p.relative_to(manifest.MANIFEST_DIR)) for p in manifest.MANIFEST_DIR.rglob("*")
+             if user in p.name.lower()]
+    assert not named, f"manifest files still named after the local user: {named}"

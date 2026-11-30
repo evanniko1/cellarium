@@ -34,7 +34,13 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-os.environ.setdefault("CELLARIUM_MANIFEST", "data/manifest/corpus-compact.parquet")
+# the SHIPPED shard on purpose: a recorded demo must read the corpus a package user has, not this
+# machine's working set. Resolved through `manifest.shipped_manifest()` so a compaction that renames
+# the consolidated shard does not silently point the demos at nothing.
+from cellarium import manifest as _m  # noqa: E402
+
+_shipped = _m.shipped_manifest()
+os.environ.setdefault("CELLARIUM_MANIFEST", str(_shipped) if _shipped else "data/manifest/*.parquet")
 os.environ.setdefault("WCECOLI_DOCKER", "wcecoli-sim:latest")   # nitrate top_movers needs the raw reader
 os.environ.setdefault("PYTHONIOENCODING", "utf-8")
 sys.path.insert(0, str(ROOT / "src"))

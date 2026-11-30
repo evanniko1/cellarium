@@ -129,3 +129,91 @@ def is_reportable(sim: SimResult) -> bool:
     """True only if every generation is ok — otherwise a metric must not be reported."""
     overall, _ = check_result(sim)
     return overall is QCStatus.OK
+
+
+# ---------------------------------------------------------------------------------------------------------
+# QC-ELONG: whether the translation-collapse check actually RAN on a stored row
+# ---------------------------------------------------------------------------------------------------------
+
+COLLAPSE_CHECK_RAN = "ran"
+COLLAPSE_CHECK_SKIPPED = "skipped"
+COLLAPSE_CHECK_UNWITNESSED = "unwitnessed"
+
+
+def collapse_check(row: dict) -> dict:
+    """Did the translation-collapse rule EVALUATE for this stored run, and at what grain is that knowable?
+
+    THE DEFECT THIS ANSWERS, measured 2026-11-30. `check_generation` applies the rule only when
+    `elongation_mean` is not None, and "absent stays silent" is the right rule — a run predating the channel
+    is unknown, not healthy. What was missing is that nothing recorded WHICH outcome a row had, so a run the
+    rule never looked at was indistinguishable from one it cleared. 240 of 425 reportable rows have the channel
+    absent, and in one group the silence is provably wrong: four `gene_knockout/KO:argS` kinetic rows are
+    `ok`, `["ok","ok","ok"]` and reportable, and their generation 0 is byte-identical to a rerun that measures
+    0.047 aa/s against a kinetic wild type's 16.7.
+
+    THREE STATES, AND THE THIRD IS THE HONEST ONE FOR MOST OF THE CORPUS:
+
+      `ran`          at least one generation carries an elongation value, so the rule was applied there.
+      `skipped`      every generation carries `elong: None` — the rule was silent for the whole run.
+      `unwitnessed`  no per-generation witness is stored at all. `elong` was added to `per_generation` on
+                     2026-11-30, so every earlier row is in this state, and `effective_elongation_rate` is
+                     the only clue: it is the LAST generation's rate, so a value means the rule ran there and
+                     says nothing about the earlier ones, while NULL means the channel was not read for the
+                     last generation and most likely for none.
+
+    `unwitnessed` is deliberately not folded into either of the others. Reporting "the check ran" from a
+    last-generation column would be the same move as reporting an absent measurement as a pass, which is the
+    defect this function exists to surface.
+    """
+    import json as _json
+
+    pg = row.get("per_generation")
+    if isinstance(pg, str):
+        try:
+            pg = _json.loads(pg)
+        except Exception:
+            pg = None
+    gens = [g for g in (pg or []) if isinstance(g, dict)]
+    witnessed = [g for g in gens if "elong" in g]
+    if witnessed:
+        n_ran = sum(1 for g in witnessed if g.get("elong") is not None)
+        return {"state": COLLAPSE_CHECK_RAN if n_ran else COLLAPSE_CHECK_SKIPPED,
+                "grain": "per_generation",
+                "generations_witnessed": len(witnessed), "generations_checked": n_ran,
+                "why": f"{n_ran} of {len(witnessed)} generations carry an elongation value"}
+    eff = row.get("effective_elongation_rate")
+    return {"state": COLLAPSE_CHECK_UNWITNESSED,
+            "grain": "last_generation_only" if eff is not None else "none",
+            "generations_witnessed": 0, "generations_checked": None,
+            "last_generation_rate": eff,
+            "why": ("no per-generation witness is stored (the row predates `elong`); the last generation's rate "
+                    "is recorded, so the rule ran there and the earlier generations are unknown"
+                    if eff is not None else
+                    "no per-generation witness is stored and no last-generation rate either, so there is no "
+                    "evidence the rule was ever applied to this run")}
+
+
+def collapse_check_coverage(rows: list[dict]) -> dict:
+    """Counts of `collapse_check` states over a row set, split by elongation model, reportable rows apart.
+
+    The count that belongs in an integrity report: a check applied to 44% of the rows it claims to cover is a
+    different instrument from one applied to all of them, and the difference was not written down anywhere.
+    """
+    from collections import Counter
+    by_state: Counter = Counter()
+    rep_by_state: Counter = Counter()
+    rep_no_evidence: Counter = Counter()
+    for r in rows:
+        c = collapse_check(r)
+        s = c["state"]
+        by_state[s] += 1
+        if r.get("reportable"):
+            rep_by_state[s] += 1
+            if s == COLLAPSE_CHECK_SKIPPED or (s == COLLAPSE_CHECK_UNWITNESSED and c["grain"] == "none"):
+                rep_no_evidence[r.get("elongation_model") or "steady_state"] += 1
+    n_rep = sum(1 for r in rows if r.get("reportable"))
+    return {"n_rows": len(rows), "n_reportable": n_rep,
+            "by_state": dict(by_state), "reportable_by_state": dict(rep_by_state),
+            "reportable_with_no_evidence_the_check_ran": sum(rep_no_evidence.values()),
+            "reportable_with_no_evidence_by_mode": dict(rep_no_evidence),
+            "threshold_aa_per_s": TRANSLATION_COLLAPSE_AA_PER_S}

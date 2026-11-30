@@ -398,6 +398,18 @@ def rows(purpose: str, *, arm=None) -> tuple[list[dict], dict]:
         # make. So this boundary does not narrow; it DISCLOSES, because the gap the item names is a
         # caller pooling these rows into one statistic with nothing anywhere saying it must not.
         from . import corpus_schema
+        # ARM-2 (2026-11-30). The arm keys compare recorded values and cannot see a row whose provenance is
+        # absent while its arm-mates' is recorded — and that is the case that pooled eight unreproducible
+        # kinetic rows into S1's own reference. A DISCLOSURE for the same reason as the medium split: these
+        # rows are returned, and what is refused is reading their silence as agreement.
+        for u in corpus_schema.unrecorded_source_conflicts(out):
+            refusals.append({"refusal": "would not read an unrecorded model source as agreement",
+                             "arm": u["arm"], "columns": u["columns"],
+                             "unrecorded": u["n_unrecorded"], "of_rows_in_arm": u["n_in_arm"],
+                             "ids": u["unrecorded_ids"], "why": u["why"],
+                             "note": ("a DISCLOSURE, not a filter. A high fraction means provenance recording "
+                                      "began later than these runs; a low one means a minority whose "
+                                      "instrument cannot be named.")})
         media = corpus_schema.medium_split(out)
         if media:
             refusals.append({"refusal": media["refused"], "media": media["media"],

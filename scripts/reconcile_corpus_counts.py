@@ -45,7 +45,11 @@ def index_counts() -> dict:
     """What the committed manifest holds -- the only one of the three a package user queries."""
     import duckdb
 
-    f = str(REPO / "data" / "manifest" / "corpus-compact.parquet").replace("\\", "/")
+    from cellarium import manifest as _m
+    src = _m.shipped_manifest()
+    if src is None:
+        raise SystemExit("no committed manifest to reconcile against")
+    f = str(src).replace("\\", "/")
     con = duckdb.connect()
 
     def one(sql: str):

@@ -143,6 +143,64 @@ def arm_conflicts(rows: list[dict], columns=CONFLICT_COLUMNS) -> list[dict]:
     return sorted(out, key=lambda d: -d["n_distinct"])
 
 
+def unrecorded_source_conflicts(rows: list[dict], columns=ARM2_COLUMNS) -> list[dict]:
+    """Rows in one arm whose provenance is UNRECORDED while their arm-mates' is recorded.
+
+    ARM-2's other half, and the one `arm_conflicts` deliberately cannot see. That function compares known
+    against known, because making NULL an arm key would manufacture one giant "unknown" arm. But the corpus
+    then had no surface at all for the case that actually bit: a row with no recorded model source pooled, as
+    a seed of the same design, with rows that have one.
+
+    MEASURED 2026-11-30. Eight `kinetic` rows carry `model_sha256` NULL and `runsim_argv` NULL — four
+    `wildtype/basal` (reportable) and four `gene_knockout/KO:argS` (no_division). They share the arm and the
+    design key of today's kinetic runs, and the reproduction attempt (`evals/arm2_repro.py`, D37) found their
+    configuration unreachable under current code: S1's wildtype differed from one of them in 179 of 280 files
+    in generation 0. Nothing in the corpus said they were a different instrument, so a read by design key
+    pooled them into S1's own reference.
+
+    WHAT THIS IS NOT. It is not a partition and it does not change `arm_of`. It is a DISCLOSURE at the read
+    boundary: these rows are returned, and the refusal is of treating their silence as agreement. Unknown is
+    unknown — which is the same rule `arm_conflicts` applies in the other direction.
+
+    ONE ROW PER ARM, not per column. The five ARM2_COLUMNS are recorded by the same writer and are therefore
+    absent together: reporting them separately turned four facts into sixteen and is how a disclosure becomes
+    noise nobody reads. `fraction_unrecorded` is included because the two shapes this finds need different
+    responses and no threshold here should decide which is which: 290 of 439 in the oldest steady-state arm is
+    "provenance recording began later", a caveat on the whole corpus; 10 of 40 in the kinetic arm is a minority
+    whose instrument cannot be named, which is the pooling defect ARM-2 found.
+    """
+    known: dict[tuple, dict[str, set]] = defaultdict(lambda: defaultdict(set))
+    unknown: dict[tuple, dict[str, list]] = defaultdict(lambda: defaultdict(list))
+    n_in_arm: dict[tuple, int] = defaultdict(int)
+    for r in rows:
+        arm = arm_of(r)
+        n_in_arm[arm] += 1
+        for c in columns:
+            v = r.get(c)
+            if v is not None and v != "":
+                known[arm][c].add(_comparable(c, v))
+            else:
+                unknown[arm][c].append(r.get("id"))
+    out = []
+    for arm, cols in unknown.items():
+        # a column the whole arm is silent on has nothing to disagree with; drop it from the disclosure
+        live = {c: ids for c, ids in cols.items() if known.get(arm, {}).get(c)}
+        if not live:
+            continue
+        ids = sorted({i for lst in live.values() for i in lst if i})
+        n_un = max(len(lst) for lst in live.values())
+        out.append({"arm": dict(zip(ARM_KEYS, arm)), "columns": sorted(live),
+                    "n_unrecorded": n_un, "n_in_arm": n_in_arm[arm],
+                    "fraction_unrecorded": round(n_un / n_in_arm[arm], 3) if n_in_arm[arm] else None,
+                    "n_recorded": n_in_arm[arm] - n_un,
+                    "unrecorded_ids": ids[:14],
+                    "recorded_values": {c: sorted(str(v)[:40] for v in known[arm][c])[:4] for c in sorted(live)},
+                    "why": "these rows share an arm with rows that DO record their provenance, and theirs is "
+                           "absent. Absent is not equal: a read that pools them compares an instrument it "
+                           "cannot name against one it can. Report them apart, or tombstone them."})
+    return sorted(out, key=lambda d: -d["n_unrecorded"])
+
+
 def _rows(con=None):
     import duckdb
 

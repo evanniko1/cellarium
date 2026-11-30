@@ -191,9 +191,14 @@ def followup(sid: str, text: str, state: dict, cap: float) -> str:
         decision = orchestrate.gate_question(text, elongation_model=MODES[sid])
     gcost = float(gm.summary().get("cost_usd") or 0.0)
     state["spent_usd"] += gcost
+    # D39: the readouts the gate admitted and the ones it dropped are recorded too. A narrowed admission is
+    # auditable only if the trace says which of the turn's requests were answered and which were excluded --
+    # without them a reader cannot tell a narrowed turn from a fully admitted one.
     turn = {"text": text, "gate": {"verdict": decision.verdict, "required_capabilities": list(decision.required_capabilities),
                                    "blocking": list(decision.blocking), "route": decision.route,
-                                   "notes": list(decision.notes), "reason": decision.reason, "cost_usd": round(gcost, 4)}}
+                                   "notes": list(decision.notes), "reason": decision.reason, "cost_usd": round(gcost, 4),
+                                   "admitted_readouts": [dict(r) for r in getattr(decision, "admitted_readouts", ())],
+                                   "refused_readouts": [dict(r) for r in getattr(decision, "refused_readouts", ())]}}
     rec.setdefault("followups", []).append(turn)
     if decision.verdict != "answer":
         _save(state)

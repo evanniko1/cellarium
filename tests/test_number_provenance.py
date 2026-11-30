@@ -65,10 +65,20 @@ def _manifest_groups() -> dict:
     if not store.has_manifest():
         pytest.skip("no local manifest (data/manifest/*.parquet) — the corpus counts have nothing to be "
                     "recomputed against here")
+    import pathlib
+
     import duckdb
 
     from cellarium import manifest
-    src = f"read_parquet('{manifest.MANIFEST_DIR.as_posix()}/*.parquet', union_by_name=true)"
+    # THE COMMITTED CORPUS, not this machine's working set, which is what the docstring above has always
+    # said and what the code did not do. Recomputing from `MANIFEST_DIR/*.parquet` compared an artifact
+    # describing 369 shipped rows against 586 local ones and had this test among the suite's standing
+    # failures for exactly that reason. `shipped_manifest()` resolves the committed shard, from git when a
+    # compaction has removed the working-tree copy (D43).
+    shipped = manifest.shipped_manifest()
+    if shipped is None:
+        pytest.skip("no committed manifest in the tree or in git — nothing to recompute the artifact against")
+    src = f"read_parquet('{pathlib.Path(shipped).as_posix()}')"
     con = duckdb.connect()
     try:
         rows = con.execute(f"SELECT id, qc, perturbation, elongation_model, generations FROM "

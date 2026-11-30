@@ -8,17 +8,25 @@ Reading of simOut happens inside the model image (see reader.py / _reader_worker
 
 from __future__ import annotations
 
-import getpass
 import hashlib
 import json
-import socket
 import time
 import uuid
 from pathlib import Path
 
+from . import provenance as _prov
 from . import qc, reader, runner
 from .capability import DEFAULT_MODE, ELONGATION_MODES, mode_tag_suffix
 from .model import Design, GenerationResult, SimResult
+
+
+def _shard_owner() -> str:
+    """The token every shard FILENAME this module writes is named after (PRIV-1 d).
+
+    The name reached the public corpus as `<user>-compact.parquet` -- the username in a path, in a dataset
+    anyone can list. One function so a new write site cannot reintroduce it, and `tests/test_public_artefacts`
+    fails if a tracked shard carries this machine's identity."""
+    return _prov.contributor_id()
 
 
 def _portable_runpath(run_root) -> str:
@@ -92,6 +100,54 @@ LEDGER_PATH = Path("docs/CORPUS_LEDGER.md")
 QUARANTINE_DIR = MANIFEST_DIR / "dropped"
 
 
+SHIPPED_SHARD = MANIFEST_DIR / "corpus-compact.parquet"
+
+
+def shard_glob() -> str:
+    """The duckdb-readable glob over EVERY manifest shard on this machine, forward-slashed.
+
+    THE CORPUS IS A SET OF SHARDS, NOT A FILE, and four call sites had hardcoded one shard's name. That became
+    visibly wrong on 2026-11-30: tombstoning runs `quarantine_tombstones`, which consolidates every live shard
+    into one under a NEW name, so `corpus-compact.parquet` stopped existing in the working tree. Use this when
+    you mean this machine's working set; use `shipped_manifest()` when you mean the committed corpus.
+    """
+    return f"{MANIFEST_DIR.as_posix()}/*.parquet"
+
+
+def shipped_manifest():
+    """Path to the COMMITTED manifest, or None — what a package user queries, not this machine's working set.
+
+    Two substitutions a caller must not make, both learned on 2026-11-30. Not `shard_glob()`: that is the
+    working set, and swapping it in took one pinned figure from 289 to 475 — a different measurement wearing
+    the same pin, not a repair. And not a bare working-tree path: a compaction renames the consolidated shard,
+    the file vanishes, and the four tests that guarded on its name skipped with "no corpus manifest on this
+    machine" while the manifest sat right there, so RP-DEC's evidence stopped being re-derivable with nothing
+    going red. The committed blob is therefore read from git when the working tree no longer has it, which is
+    what "committed" meant all along.
+    """
+    import subprocess
+    import tempfile
+    from pathlib import Path as _P
+
+    from . import redact
+    if SHIPPED_SHARD.is_file():
+        return SHIPPED_SHARD
+    try:
+        # env=redact.child_env(): every subprocess here runs with a scrubbed environment, and
+        # `tests/test_redact.py` fails on a call site that forgets — as it did for this one.
+        blob = subprocess.run(["git", "show", f"HEAD:{SHIPPED_SHARD.as_posix()}"],
+                              capture_output=True, timeout=120, env=redact.child_env())
+    except Exception:
+        return None
+    if blob.returncode != 0 or not blob.stdout:
+        return None
+    tmp = _P(tempfile.gettempdir()) / "cellarium_shipped_manifest.parquet"
+    if not tmp.is_file() or tmp.stat().st_size != len(blob.stdout):
+        tmp.write_bytes(blob.stdout)
+    return tmp
+
+
+
 def dedup_key_py(row: dict) -> str:
     """The DEDUP_KEY value for a row, computed in Python — mirrors the SQL `DEDUP_KEY`/`_NORM_PATH`, which are
     pinned equal in tests/test_corpus_integrity.py. Used to match a row against the tombstone set without a
@@ -135,7 +191,19 @@ def drop_run(run_id: str, reason: str, ts: float | None = None) -> dict:
     finally:
         con.close()
     if not rows:
-        return {"error": f"no run with id '{run_id}' in the manifest"}
+        # "Not in the glob" and "never existed" are different facts, and reporting the second for the first is
+        # this repository's recurring defect. TOMB-1 moves a tombstoned run's shard OUT of the glob, so a
+        # second drop of the same id landed here and said the run was not in the manifest -- which is false:
+        # it is in the manifest as a tombstone, with a recorded reason. Found 2026-11-30 while dropping eight
+        # rows and calling one of them twice.
+        prior = [t for t in dropped_keys().values() if t.get("id") == run_id]
+        if prior:
+            return {"already": True, "id": run_id, "reason": prior[0].get("reason"),
+                    "ts": prior[0].get("ts"), "design_key": prior[0].get("design_key"),
+                    "simout_path": prior[0].get("simout_path"),
+                    "note": "already tombstoned; its shard is out of the live glob by design (TOMB-1). "
+                            "Nothing changed."}
+        return {"error": f"no run with id '{run_id}' in the manifest, and no tombstone records it either"}
     keys = {dedup_key_py(r) for r in rows}
     if len(keys) > 1:
         return {"error": f"id '{run_id}' maps to {len(keys)} distinct runs {sorted(keys)} — refusing to "
@@ -862,7 +930,9 @@ def _flat_row(rec: SimResult, seed: int, run_root: Path,
            # either. Measured once already at 36 of 272 rows on the viability columns. Coerced, never passed
            # through, so a caller cannot introduce one.
            "crashed": bool(crashed),                          # the sim raised — inviable regardless of partial data
-           "contributor": getpass.getuser(), "host": socket.gethostname(), "ts": time.time(),
+           # PRIV-1(d): pseudonymised at WRITE time. e8203b5 cleaned the shipped shards and left this line
+           # stamping the real name, so every row written after it carried it again.
+           "contributor": _prov.contributor_id(), "host": _prov.host_id(), "ts": time.time(),
            "perturbation": rec.design.perturbation, "condition": _condition_of(rec.design),
            "timeline": rec.design.timeline, "seed": seed, "generations": len(rec.generations),
            # H-17a/B4 — the refusal-carrying fields ship as REAL COLUMNS. `provenance` was read-time only
@@ -874,9 +944,16 @@ def _flat_row(rec: SimResult, seed: int, run_root: Path,
            "reportable": qc.is_reportable(rec), "note": rec.note,
            # t_start/t_end/fc_end (item 4c): `divided` is a chromosome-count proxy, and only the generation's
            # duration separates "divided before the time cap" from "split at the cap" (cellarium.lineage).
+           # `elong` (QC-ELONG, 2026-11-30) is the WITNESS FOR A QC CHECK, not another channel. The
+           # translation-collapse rule fires only when `elongation_mean` was read, and when it is None the rule
+           # is silent and the generation still scores `ok` — so nothing stored said whether the check had run.
+           # The row-level `effective_elongation_rate` is the last generation only. Recording it per generation
+           # makes `qc.collapse_check` answerable at the grain the rule is applied at. New rows only: the 425
+           # existing rows have no witness and must read as unknown, never as checked.
            "per_generation": json.dumps([{"i": g.index, "growth": g.growth_mean, "ppgpp": g.ppgpp_mean,
                                            "divided": g.divided, "t_start": g.t_start, "t_end": g.t_end,
-                                           "fc_end": g.full_chromosome_end} for g in rec.generations]),
+                                           "fc_end": g.full_chromosome_end,
+                                           "elong": g.elongation_mean} for g in rec.generations]),
            "pathways": json.dumps(rec.pathways),   # {pathway: proteome_fraction} — surveyed as channels
            "species_panel": json.dumps(rec.species_panel),  # {monomer_id: {mean,last,series}} — per-species depth (scope A)
            "simout_path": _portable_runpath(run_root),  # repo-RELATIVE, forward-slash: a stable dedup key that
@@ -972,7 +1049,9 @@ def quarantine_tombstones(dry_run: bool = True) -> dict:
     import pyarrow as pa
     import pyarrow.parquet as pq
     QUARANTINE_DIR.mkdir(parents=True, exist_ok=True)
-    target = QUARANTINE_DIR / f"{getpass.getuser()}-{int(time.time())}-{uuid.uuid4().hex[:6]}.parquet"
+    target = QUARANTINE_DIR / f"shard-{int(time.time())}-{uuid.uuid4().hex[:6]}.parquet"   # neutral by name:
+        # the tracked quarantine files use this spelling (225abd3 renamed them) and the writer kept
+        # producing `<user>-...`, so the committed directory held both conventions. PRIV-1(d).
     pq.write_table(pa.Table.from_pylist(move), target)
 
     # VERIFY BEFORE REWRITING. Re-read from disk rather than trusting the in-memory list: the check has to be
@@ -984,7 +1063,7 @@ def quarantine_tombstones(dry_run: bool = True) -> dict:
         return {**res, "error": "quarantine file did not land %d rows; nothing removed from the shards"
                                 % len(missing), "missing": missing[:5]}
 
-    consolidated = append_shard(keep, name=f"{getpass.getuser()}-compact")
+    consolidated = append_shard(keep, name=_shard_owner() + "-compact")
     for f in files:
         if Path(f).resolve() != Path(consolidated).resolve():
             os.remove(f)
@@ -1070,7 +1149,7 @@ def append_shard(rows: list[dict], name: str | None = None, directory: Path | No
         raise RuntimeError("nothing to write (no rows)")
     target_dir = directory or MANIFEST_DIR
     target_dir.mkdir(parents=True, exist_ok=True)
-    fname = f"{name}.parquet" if name else f"{getpass.getuser()}-{int(time.time())}-{uuid.uuid4().hex[:6]}.parquet"
+    fname = f"{name}.parquet" if name else f"{_shard_owner()}-{int(time.time())}-{uuid.uuid4().hex[:6]}.parquet"
     shard = target_dir / fname
     keys: list[str] = []
     seen: set[str] = set()
@@ -1114,7 +1193,7 @@ def compact(dry_run: bool = False) -> dict:
            "superseded_dropped": total - len(latest), "dry_run": dry_run}
     if dry_run or not latest:
         return res
-    new = append_shard(latest, name=f"{getpass.getuser()}-compact")  # write the consolidated shard FIRST
+    new = append_shard(latest, name=_shard_owner() + "-compact")  # write the consolidated shard FIRST
     for f in files:
         if Path(f).resolve() != Path(new).resolve():                 # ...then drop the olds
             os.remove(f)
@@ -1152,7 +1231,7 @@ def prune(where_sql: str, dry_run: bool = True) -> dict:
                               for r in drop[:15]]}
     if dry_run:
         return res
-    new = append_shard(keep, name=f"{getpass.getuser()}-compact")
+    new = append_shard(keep, name=_shard_owner() + "-compact")
     for f in files:
         if Path(f).resolve() != Path(new).resolve():
             os.remove(f)
@@ -1449,7 +1528,7 @@ def backfill_kb_provenance(sim_path: str = "cellarium", dry_run: bool = True) ->
            "kb_sha256": kb["kb_sha256"], "operons": kb["operons"], "dry_run": dry_run}
     if dry_run:
         return res
-    new = append_shard(rows, name=f"{getpass.getuser()}-compact")
+    new = append_shard(rows, name=_shard_owner() + "-compact")
     for f in files:
         if Path(f).resolve() != Path(new).resolve():
             os.remove(f)
@@ -1500,7 +1579,7 @@ def backfill_elongation_model(dry_run: bool = True) -> dict:
                     "not assumed. Reads already resolve it; this makes the parquet row self-describing.")}
     if dry_run:
         return res
-    new = append_shard(rows, name=f"{getpass.getuser()}-compact")
+    new = append_shard(rows, name=_shard_owner() + "-compact")
     for f in files:
         if Path(f).resolve() != Path(new).resolve():
             os.remove(f)
@@ -1580,7 +1659,7 @@ def backfill_parca_ts(dry_run: bool = True) -> dict:
                     "campaign path was rebuilt keeps parca_ts NULL: unknown, not guessed.")}
     if dry_run or not stamped:
         return res
-    new = append_shard(rows, name=f"{getpass.getuser()}-compact")
+    new = append_shard(rows, name=_shard_owner() + "-compact")
     for f in files:
         if Path(f).resolve() != Path(new).resolve():
             os.remove(f)
@@ -1650,7 +1729,7 @@ def backfill_graded_dose(dry_run: bool = True) -> dict:
                     "share a (design_key, seed) cell and every design-keyed tool averages across them.")}
     if dry_run or not changed:
         return res
-    new = append_shard(rows, name=f"{getpass.getuser()}-compact")
+    new = append_shard(rows, name=_shard_owner() + "-compact")
     for f in files:
         if Path(f).resolve() != Path(new).resolve():
             os.remove(f)
@@ -1714,7 +1793,7 @@ def backfill_timeline_identity(dry_run: bool = True) -> dict:
                     "without one. The run directories were always distinct; only the labels collided.")}
     if dry_run or not changed:
         return res
-    new = append_shard(rows, name=f"{getpass.getuser()}-compact")
+    new = append_shard(rows, name=_shard_owner() + "-compact")
     for f in files:
         if Path(f).resolve() != Path(new).resolve():
             os.remove(f)
@@ -1772,7 +1851,7 @@ def backfill_condition(dry_run: bool = True) -> dict:
                     "forced.")}
     if dry_run or not changed:
         return res
-    new = append_shard(rows, name=f"{getpass.getuser()}-compact")
+    new = append_shard(rows, name=_shard_owner() + "-compact")
     for f in files:
         if Path(f).resolve() != Path(new).resolve():
             os.remove(f)
@@ -2085,7 +2164,7 @@ def record_existing(sim_path: str = "cellarium") -> Path:
         rows.append(_flat_row(build_record(run_root, design, seed), seed, run_root))
     if not rows:
         raise RuntimeError(f"no existing runs found under {runner._out_root(sim_path)}")
-    append_shard(rows, name=f"{getpass.getuser()}-index")
+    append_shard(rows, name=_shard_owner() + "-index")
     res = compact()   # guardrail: auto-consolidate so re-indexes don't pile up superseded shards
     return Path(res["shard"]) if "shard" in res else MANIFEST_DIR
 

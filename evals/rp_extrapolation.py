@@ -7,7 +7,7 @@ Three parts, each from its own source:
             the model's own calls (`growth_rate_dependent_parameters.py::_getFitParameters`: scipy `splrep` on RNA/protein,
             read back with `splev`): the fitted range, and the ratio at or below which a pool's fraction is not positive.
             Needs the checkout (WCECOLI_DIR); without it this part is reported as not computed, never as absent.
-  corpus    From the corpus manifest's stored series (`data/manifest/corpus-compact.parquet`, about 16 samples per run):
+  corpus    From the corpus manifest's stored series (`data/manifest/*.parquet`, about 16 samples per run):
             the RNA/protein ratio at each sample, per run, for every steady-state run. Run MEANS were the proxy used first
             and understate the exposure; a run counts here if any sample falls below the fitted range.
   direct    The thing itself, read once from four BV-14d runs before they were reclaimed (`worker`, inside the model
@@ -31,7 +31,18 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 OUT = REPO / "evals" / "results" / "rp_extrapolation.json"
-MANIFEST = REPO / "data" / "manifest" / "corpus-compact.parquet"
+MANIFEST_DIR = REPO / "data" / "manifest"
+
+
+def shipped_manifest():
+    """The committed manifest, through the one accessor that owns the rule (`manifest.shipped_manifest`)."""
+    sys.path.insert(0, str(REPO / "src"))
+    from cellarium import manifest as _m
+    return _m.shipped_manifest()
+
+
+def manifest_present() -> bool:
+    return shipped_manifest() is not None
 POOLS = ("lipid", "lps", "murein", "glycogen", "solublePool", "inorganicIon")
 SLOW = ("no_oxygen", "acetate", "succinate")
 
@@ -67,10 +78,17 @@ def _ratios(series) -> list[float]:
     return [rna[t] / pro[t] for t in sorted(set(rna) & set(pro))]
 
 
-def corpus_exposure(manifest: Path = MANIFEST, low: float = 0.2) -> dict:
-    """Per steady-state run, the share of its sampled time below `low`; summarised for the slow media and corpus-wide."""
+def corpus_exposure(manifest: Path | None = None, low: float = 0.2) -> dict:
+    """Per steady-state run, the share of its sampled time below `low`; summarised for the slow media and corpus-wide.
+
+    Reads the COMMITTED manifest (see `shipped_manifest`), because that is the corpus these figures describe.
+    """
     import pandas as pd
-    df = pd.read_parquet(manifest)
+    src = manifest or shipped_manifest()
+    if src is None:
+        raise FileNotFoundError("no committed manifest: the consolidated shard is absent from the working "
+                                "tree and git has no blob for it")
+    df = pd.read_parquet(src)
     runs = []
     for _, r in df.iterrows():
         rp = _ratios(r["series"])

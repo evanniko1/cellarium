@@ -179,11 +179,13 @@ def test_the_dedup_outcome_is_pinned_on_the_corpus():
     general check would need has been consolidated away, so no stronger compaction-proof check exists on this
     data. If broader coverage is wanted, it has to come from a pre-compaction assertion at write time, not
     from a test reading the finished corpus."""
+    import pathlib
+
     import duckdb
 
     from cellarium import manifest
     con = duckdb.connect()
-    src = "read_parquet('data/manifest/*.parquet', union_by_name=true)"
+    src = f"read_parquet('{manifest.shard_glob()}', union_by_name=true)"
     ded = f"(SELECT * FROM {src} {manifest.DEDUP_QUALIFY})"
     # The dedup key, DERIVED FROM manifest.DEDUP_QUALIFY rather than hand-copied, so the two cannot drift.
     # A hand-copy is how this check would silently start testing a different key from the one production
@@ -191,13 +193,24 @@ def test_the_dedup_outcome_is_pinned_on_the_corpus():
     key = manifest.DEDUP_QUALIFY.split("PARTITION BY", 1)[1].rsplit("ORDER BY", 1)[0].strip()
     assert key.startswith("(") and key.endswith(")"), (
         f"could not extract the PARTITION BY expression from DEDUP_QUALIFY; got {key!r}")
+    # TWO KINDS OF CLAIM, AND THEY NEED TWO SOURCES (D43). The dedup CONTRACT below is a property of the
+    # dedup itself and is true of any row set, so it runs on this machine's whole working set, which is the
+    # broadest coverage available. The COUNTS are pins on the corpus the package ships — the comment under
+    # them lists its composition campaign by campaign — and recomputing those from the working set compared
+    # 38 shipped reference rows against 51 local ones. That mismatch, not a dedup defect, is why this test
+    # stood among the suite's standing failures; the guard meant to catch it keys on `kb_sha256`, which does
+    # not separate the two on a machine whose local ParCa matches the shipped one.
+    shipped = manifest.shipped_manifest()
+    if shipped is None:
+        pytest.skip("no committed manifest in the tree or in git — the shipped pins have nothing to run on")
+    sded = (f"(SELECT * FROM read_parquet('{pathlib.Path(shipped).as_posix()}') {manifest.DEDUP_QUALIFY})")
     try:
         raw = con.execute(f"SELECT count(*) FROM {src}").fetchone()[0]
         raw_keys = con.execute(f"SELECT count(DISTINCT {key}) FROM {src}").fetchone()[0]
         kept = con.execute(f"SELECT count(*) FROM {ded}").fetchone()[0]
         kept_keys = con.execute(f"SELECT count(DISTINCT {key}) FROM {ded}").fetchone()[0]
-        crash = con.execute(f"SELECT count(*) FROM {ded} WHERE id LIKE '%_crash'").fetchone()[0]
-        wt = con.execute(f"SELECT count(*) FROM {ded} WHERE perturbation='wildtype' "
+        crash = con.execute(f"SELECT count(*) FROM {sded} WHERE id LIKE '%_crash'").fetchone()[0]
+        wt = con.execute(f"SELECT count(*) FROM {sded} WHERE perturbation='wildtype' "
                          "AND COALESCE(condition,'basal')='basal' AND reportable").fetchone()[0]
     finally:
         con.close()

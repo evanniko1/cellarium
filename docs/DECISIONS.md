@@ -2189,3 +2189,209 @@ download and so is the user's call (WAITING_ON_YOU, SWEEP-RAW).
 and the design-level read counts only readable seeds. Two failed before the change. The 28 other tests in the
 five modules that call `seed_runs` pass; the two conformance failures beside this one are among the fourteen
 already standing before today.
+
+## D39
+
+**The capability gate judges the readouts a turn REQUESTS, not every mechanism its text mentions.**
+
+`gate.parse` collapsed a whole turn into one `Requirement`, and `regulatory_dependencies` was a reading of the
+whole text. Right for a single question; wrong for a read-back, which asks for several quantities and then
+states its own limits. S1's read-back asks for leucine isoacceptor charged fractions, their fitted slopes, a
+Welch t and a verdict — all representable under the kinetic model — and then says, as a limit the agent must
+respect, that the relA control which would equalise the feedback is not expressible in that mode. The parser
+read the limit as a dependency, the deterministic lookup correctly found `ppgpp_stringent_response` absent
+under kinetic, and the gate refused a turn that asked for nothing the model cannot compute. Twenty-three of
+twenty-five canonical questions had parked the same way.
+
+`Requirement` gains a seventh, optional field: `readouts`, a list of `Readout(quantity, observable,
+granularity, regulatory_dependencies)`. Each is decided by the same table lookup. A turn is refused only when
+EVERY requested readout is refused; otherwise the representable ones are admitted, the others are named, and
+their capabilities are kept OUT of `Decision.required_capabilities` — which is the field `effect.verify` reads,
+so a tool that reads a dropped readout anyway is marked `wider_than_admitted`. The narrowing is enforced, not
+promised. The parser is still forbidden a verdict: it reports what the turn asks to be REPORTED, which is
+reading comprehension.
+
+**Strictly additive, and proved so.** A requirement with no readouts never enters the new branch. All 303
+stored gate-eval records (held-out 60, development 27, eight-framings 216) replay through today's `decide` with
+every verdict identical, and `test_no_stored_gate_eval_verdict_moves` pins that offline and free — so held-out
+set v1 can still measure the four GATE-8b corrections, which stay unwired.
+
+**The first version was wrong, and the live run found it.** Deciding each readout independently let one parse
+attach `stringent_response` to five of six otherwise identical `trna_charging`/`per_isoacceptor` readouts; the
+five were refused, the sixth — "the kinetic wildtype's own stability" — was admitted, and the turn ran narrowed
+to the one readout that was not the question. $1.14 spent on an answer that rests on an admission excluding the
+adjudication; that turn is marked `defect` in `discovery_runs.json` and must not be read as S1's verdict. Fixed
+by `_union_within_class`: within one turn, readouts of the same observable and granularity get the UNION of
+their dependencies. Conservative by construction — it can only add requirements — and it turns that parse into
+a whole-turn refusal, which is the honest verdict for it.
+
+**What the rerun then measured, and it is a finding rather than a result.** The gate's verdict on this turn is
+not reproducible: five parses of the identical text gave four `answer` and one `refuse`, turning entirely on
+whether `amino_acid_starvation` is attached to the readouts or only to the whole turn
+(`audit/discovery/gate_variance_S1c.json`, $0.22). Both earlier parses were refused by the OLD code on two
+DIFFERENT blocking keys — `ppgpp_stringent_response` on the first attempt and
+`amino_acid_uptake_from_the_medium` on the re-parse — so the readout branch is what admits this turn, not a
+lucky draw. The single post-fix rerun drew the `refuse`, and it is left standing: re-running until the verdict
+is convenient would fit the method to the result. S1 therefore stays undecided, with the reason moved from
+"the gate refuses it" to "the gate's verdict on it is a coin flip".
+
+The parser's attribution also looks wrong against the project's own written rule. GATE-8b-C says a nutrient
+REMOVAL or DOWNSHIFT is amino-acid starvation; a synthetase knockdown in a medium that supplies amino acids is
+neither. Correcting that is wiring a gate rule, which is held until held-out set v2 is frozen (P1). Recorded,
+not done.
+
+Also: an out-of-vocabulary dependency is now named. One live parse returned `gene_knockout` — an observable —
+in `regulatory_dependencies`; the lookup ignored it, which is the ignorance rule and correct, and said nothing,
+which is not. The parser prompt gained the readouts paragraph, so the held-out accuracy (0.783 / headline
+0.804) describes the prompt as it was before today for the `readouts` field; the four scored fields' own
+instructions are unchanged, and re-measuring is M3.
+
+## D40
+
+**A QC rule that never ran, and a provenance that was never recorded, both now read as unknown.**
+
+**QC-ELONG.** `check_generation` applies the translation-collapse rule only when `elongation_mean` was read,
+and "absent stays silent" is correct — a run predating the channel is unknown, not healthy. What was missing is
+that nothing RECORDED which happened, so a run the rule never looked at was indistinguishable from one it
+cleared. `qc.collapse_check` returns three states: `ran`, `skipped` (witnessed absent) and `unwitnessed` (no
+per-generation witness stored at all, which is every row written before today). `unwitnessed` is deliberately
+not folded into either other state: `effective_elongation_rate` is the LAST generation's rate, and reading "the
+check ran" off it would be the same move as reporting an absent measurement as a pass. `per_generation` gains
+`elong` so new rows carry the witness per generation, and `qc.collapse_check_coverage` plus two blocks in
+`scripts/corpus_audit.py` report the counts: **232 of 427 reportable rows have no evidence the rule ever ran**,
+all steady state, down from 240 of 435 before the tombstones below.
+
+**ARM-2.** `arm_conflicts` compares KNOWN against KNOWN by design, because making NULL an arm key would
+manufacture one giant "unknown" arm. The corpus therefore had no surface for a row whose model source is absent
+while its arm-mates' is recorded — which is how eight unreproducible kinetic rows pooled, as seeds of one
+design key, into S1's own reference. `corpus_schema.unrecorded_source_conflicts` reports that case, ONE ROW PER
+ARM (the five `ARM2_COLUMNS` are written together, so per-column reporting turned four facts into sixteen), and
+`hygiene.rows("analysis")` carries it as a disclosure beside the medium split. It is not a filter and does not
+touch `arm_of`. `fraction_unrecorded` is included because the two shapes need different responses: 290 of 439
+in the oldest steady-state arm is "recording began later"; 6 of 32 in the kinetic arm is a minority whose
+instrument cannot be named.
+
+**Eight rows tombstoned**, with their reasons recorded and no raw deleted:
+
+- four August-28 `gene_knockout/KO:argS` kinetic rows (`ok`, `["ok","ok","ok"]`, reportable) whose generation 0
+  is byte-identical to a rerun measuring 0.047 aa/s against a kinetic wild type's 16.7 — defective, not
+  unreproducible: these DO reproduce;
+- four August-6 reportable `wildtype/basal` kinetic rows with no recorded source at all, whose configuration
+  the reproduction attempt found unreachable under current code (179 of 280 files differ in generation 0).
+
+The live glob went 594 → 586 rows and 435 → 427 reportable. `survey.analysis_rows()` stays at 320: these rows
+were outside the default arm, so no published analysis count moves. The remaining six unrecorded kinetic rows
+are all non-reportable (four `no_division`, two crashed), so they pool into nothing.
+
+Found on the way: `drop_run` reported "no run with id X in the manifest" for an already-tombstoned run, which
+is false — TOMB-1 moves its shard out of the live glob, and the row is in the manifest as a tombstone. It now
+returns `already` with the recorded reason. And `quarantine_tombstones` CONSOLIDATES, so these drops deleted
+the tracked `corpus-compact.parquet` from the working tree; the tracked-shard identity guard raised a duckdb
+IOException on it and now reports an absent tracked path instead.
+
+## D41
+
+**PRIV-1: the writer, not just the artefacts it had already written.**
+
+e8203b5 (2026-09-02) pseudonymised the shipped manifest shards once and left the writer stamping
+`getpass.getuser()` and `socket.gethostname()` into every new row and every shard FILENAME. Cleaning the output
+of a writer that keeps regenerating the value is a cleanup, not a fix: by 2026-11-30 225 local rows carried the
+name and host again, and the public corpus held `data/manifest/<user>-compact.parquet` — the username in a path
+in a dataset anyone can list.
+
+`provenance.contributor_id()` / `host_id()` return a stable SHA-256-derived token, and the docstring says what
+that is and is not: a pseudonym, not a secret. `manifest._shard_owner()` is the single owner of every shard
+name, `getpass` is gone from the module, and the tombstone quarantine uses the neutral `shard-<ts>-<hex>`
+spelling the tracked files already use. Safe for identity: the dedup key is `id@@normalised_simout_path` and
+does not include `contributor` — checked, against an earlier note of mine that said it did — and the only
+consumer is `survey.contributor_of`, which reports the value and never compares it.
+
+Migrated: the local shard renamed and its 225 rows rewritten (586 rows before and after); the public shard
+rewritten under the pseudonymised name, verified anonymously, and only then the old path deleted (238 rows, 197
+of which named the user; every string column checked, not just the two meant to carry it). Eight quarantine
+files written before the fix were renamed.
+
+Also fixed, by reading the bytes rather than assuming: the corpus archive scrub stopped on
+`simOut/RnaSynthProb/target_rna_synth_prob`, reporting the name as surviving the rewrite. Byte 113,835,848 of
+that 128 MB float array happens to spell the five letters of the local username — in MIXED case, with
+non-printable bytes on both sides, so the maximal printable run containing it is exactly five characters long.
+A case-insensitive substring search over a float array spells a five-letter name about once per terabyte.
+The check now requires the match to sit in a printable run of at least twelve, which every real exposure does
+(the local image tag is 21 characters), and it checks member NAMES too, which the substring version never did.
+
+## D42
+
+**The eight-candidate discovery slate, specified as data.**
+
+A pass over the simulator's own publication record put the bar plainly: one clean forward prediction in seven
+years (Choi & Covert's ArgRS/CGG-codon feedback), and the genre that works is a model-versus-organism
+disagreement with the representation gap named. `evals/discovery_slate.py` holds all eight candidates as
+`Spec` records — blind seed question, mode, registry capabilities, expected gate verdict, designs, seeds,
+readout columns, a falsifier registered before any run, what it would and would not establish, the reference
+with its verification state, and the marginal run cost. `tests/test_discovery_slate.py` checks everything the
+repository can check, including that the gate's verdict on each spec's requirement is the one the spec claims.
+
+Seven of eight references were verified against PubMed by fetching the record and reading the abstract; the
+claim attributed to each is the abstract's own. C6's identifier returned no record and is marked `unverified`,
+and a test refuses to let an unverified reference carry a `run_now` rank.
+
+Two costing errors caught while specifying: C2's designs were written `KO:<gene>` and its twelve runs were
+twelve PER GENE (72 for the named six-gene panel), and `n_runs` was being quoted as the cost when C1's
+twenty-four runs are all already on disk — its first pass is a read, not a campaign. `new_runs` is now the
+quoted figure and a test forbids placeholder designs.
+
+Recommendation unchanged from the prose pass: C1, C2, C3 now; C4 held until the kinetic amino-acid supply
+defect is fixed, at which point it becomes the best candidate here; C5–C8 later. 88 new runs, 12.4 h at
+parallel-6 for the three.
+
+## D43
+
+**Two defects the restored sweep found within an hour of being restored, which is the argument for restoring it.**
+
+**(a) `dilution_clock` dropped a declared fact when the measurement was absent.** `knocks_out` is resolved from
+the design string, not from any trajectory, so it must survive a refusal — that is the generalisation of the
+defect CI caught on 2026-10-28 and the thing
+`test_a_fact_resolved_from_the_declaration_survives_an_absent_measurement` exists to check. That test had been
+SKIPPING since a deposit reclaimed the last local knockout raw, so the guard was dark and the defect was
+sitting under it. All three of `dilution.protein_clock`'s refusals now carry the design's declared facts
+(`design`, `gene`, `knocks_out`, `not_measured_here`) plus a machine-readable `reason`. Found by pulling 2.91
+GB back (SWEEP-RAW); the five checks had been dark for one deposit's worth of time.
+
+**(b) A compaction made four tests skip, and RP-DEC's evidence stopped being re-derivable.** Four call sites
+hardcoded `data/manifest/corpus-compact.parquet`. Tombstoning eight rows (D40) runs `quarantine_tombstones`,
+which CONSOLIDATES — it rewrites every live shard into one under a new name — so that file stopped existing,
+and `tests/test_rp_extrapolation.py` skipped with "no corpus manifest on this machine" while the manifest sat
+right there. Nothing went red.
+
+**My first fix was wrong in the other direction** and is worth recording because the shape recurs: pointing
+those sites at `data/manifest/*.parquet` took `steady_state_runs_with_series` from 289 to **475**. Those
+figures describe the corpus a package user queries, not this machine's working set, so the glob was a
+different measurement wearing the same pin. There are two meanings and now two accessors:
+`manifest.shard_glob()` for the working set, and `manifest.shipped_manifest()` for the committed corpus —
+resolved from `git show HEAD:<shard>` when a compaction has removed the working-tree copy, which is what
+"committed" meant all along. `rp_extrapolation`, `reconcile_corpus_counts` and `record_demo_sessions` all go
+through it; `record_demo_sessions` pinned the demos to the shipped shard deliberately and keeps doing so. The
+pinned figures re-derive exactly: 289, 27, and 24 slow-growth runs (8 no_oxygen, 13 acetate, 3 succinate).
+
+**The test module reproduced the bug before it caught it.** Mutating the git fallback out of the accessor
+turned seven of the new tests into SKIPS and failed nothing — the same decoration the defect was made of.
+`test_the_accessor_finds_the_committed_manifest_whenever_git_has_one` is the discriminator: if `git show`
+yields a blob then the committed manifest exists and returning None is a defect, not an environment; only when
+git has no blob either is a skip honest. With that in place the same mutation fails. A second test forbids any
+module outside `manifest.py` from naming the consolidated shard, because the next compaction will rename it
+again.
+
+Also D43, found while fixing the above: two tests in the standing-failure set were the SAME conflation and are
+now green. `test_the_corpus_counts_artifact_still_matches_the_shipped_manifest` recomputed twenty-five
+figures from `MANIFEST_DIR/*.parquet` while its own docstring said "the corpus the package ships", comparing
+an artefact describing 369 shipped rows against 586 local ones. And `test_the_dedup_outcome_is_pinned_on_the_corpus`
+mixed two kinds of claim on one source: a dedup CONTRACT, true of any row set, and PINS on the shipped corpus
+(38 wildtype/basal, 48 crash-minted ids) whose own comment lists that corpus campaign by campaign. The contract
+now runs on the working set, which is the broadest coverage available, and the pins on the committed manifest.
+The guard that was meant to catch this keys on `kb_sha256`, which cannot separate the two on a machine whose
+local ParCa matches the shipped one. The standing failure count therefore goes from fourteen to twelve.
+
+One more, NOT fixed: `test_no_run_on_disk_is_invisible_to_the_manifest` still reports `gene_knockout/basal`
+as an unindexed design. `manifest.reconcile_disk()` called directly from the repo root returns no orphans at
+all, so the test and a plain call disagree about what is on disk — an environment difference (conftest loads
+`.env` before anything freezes its configuration) rather than a corpus defect. Left for its own look.

@@ -175,8 +175,47 @@ IMPLIED_DEPENDENCIES_STATUS = {
 
 
 @dataclass(frozen=True)
+class Readout:
+    """ONE quantity a turn asks to have reported, with the dependencies that quantity's answer rides on.
+
+    D39. The gate's unit was the turn, and a turn is not a question. A read-back asks for several quantities
+    and then states its own limits -- "the relA control that would equalise the feedback is not expressible in
+    this mode" -- and `parse` folded the limit into the turn's `regulatory_dependencies`, where the lookup
+    correctly found the named capability absent and refused a turn that had asked for nothing the model cannot
+    compute. The quantity NAMED AS A LIMIT and the quantity ASKED FOR are different things, and nothing in a
+    single six-field requirement could tell them apart.
+
+    A readout is still only reading comprehension on the parser's side: what is this turn asking to be
+    reported? The verdict for each one comes from the same table lookup as before, so this does not give a
+    question a way to argue its way past a refusal -- see `_decide_readouts`.
+    """
+
+    quantity: str = ""                    # the turn's own words for what it wants reported
+    observable: str = "other"
+    granularity: str = "other"
+    regulatory_dependencies: tuple[str, ...] = ()
+
+    def normalised(self) -> "Readout":
+        o = self.observable if self.observable in OBSERVABLES else "other"
+        g = self.granularity if self.granularity in GRANULARITIES else "other"
+        return Readout(self.quantity, o, g, tuple(self.regulatory_dependencies))
+
+    def label(self) -> str:
+        return self.quantity or f"{self.observable} at {self.granularity}"
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
 class Requirement:
-    """What a question demands OF THE MODEL, as six fields rather than a sentence."""
+    """What a question demands OF THE MODEL, as six fields rather than a sentence.
+
+    `readouts` is the seventh and is OPTIONAL BY DESIGN. Empty means "one question, decided as it always was",
+    which is what every frozen label in the held-out gate sets and every manual requirement in the tests is;
+    the readout branch of `decide` is not entered for them, so this change cannot move a scored item. Non-empty
+    means the parser read the turn as asking for several things, and each is decided on its own.
+    """
 
     entity: str = ""
     intervention: str = ""
@@ -186,6 +225,7 @@ class Requirement:
     evidence_coverage: str = ""
     raw_question: str = ""
     parser: str = ""                      # which backbone produced this, or "manual"
+    readouts: tuple[Readout, ...] = ()
 
     def normalised(self) -> "Requirement":
         """Coerce the two controlled fields into the vocabulary; anything unrecognised becomes `other`,
@@ -194,7 +234,8 @@ class Requirement:
         g = self.granularity if self.granularity in GRANULARITIES else "other"
         return Requirement(self.entity, self.intervention, o, g,
                            tuple(self.regulatory_dependencies), self.evidence_coverage,
-                           self.raw_question, self.parser)
+                           self.raw_question, self.parser,
+                           tuple(r.normalised() for r in self.readouts))
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -207,6 +248,9 @@ class Decision:
     verdict: str                                   # answer | refuse | propose
     mode: str
     requirement: Requirement
+    # THE ADMISSION. `effect.verify` reads this field to decide whether a tool result reached beyond what was
+    # authorised, so on a narrowed decision it must hold the admitted readouts' keys ONLY: a refused readout
+    # whose key stayed here would be silently authorised, which is the opposite of narrowing.
     required_capabilities: tuple[str, ...] = ()
     rows: tuple[dict, ...] = ()                    # the capability.check results actually consulted
     blocking: tuple[str, ...] = ()                 # keys whose absence drove a refusal
@@ -214,6 +258,10 @@ class Decision:
     route: str = ""                                # the mode that WOULD answer it, when one exists
     proposal: dict | None = None
     notes: list[str] = field(default_factory=list)
+    # D39, both empty unless the requirement carried readouts: which of the turn's requested quantities were
+    # admitted, and which were not and why. A narrowed decision is auditable only if it names both halves.
+    admitted_readouts: tuple[dict, ...] = ()
+    refused_readouts: tuple[dict, ...] = ()
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -236,13 +284,33 @@ GRANULARITY_FALLBACK: dict[str, tuple[str, ...]] = {
 }
 
 
-def required_capabilities(req: Requirement) -> tuple[str, ...]:
-    """Which registry keys this requirement needs. Order is stable so a decision is reproducible."""
-    req = req.normalised()
-    pair = (req.observable, req.granularity)
-    keys: list[str] = list(REQUIRES.get(pair) or GRANULARITY_FALLBACK.get(req.granularity, ()))
-    for dep in req.regulatory_dependencies:
+def _keys_for(observable: str, granularity: str, deps: tuple[str, ...]) -> tuple[str, ...]:
+    """The lookup itself, shared by the whole-question and the per-readout paths so they cannot drift."""
+    keys: list[str] = list(REQUIRES.get((observable, granularity)) or GRANULARITY_FALLBACK.get(granularity, ()))
+    for dep in deps:
         for k in DEPENDENCY_REQUIRES.get(dep, ()):
+            if k not in keys:
+                keys.append(k)
+    return tuple(keys)
+
+
+def readout_capabilities(r: Readout) -> tuple[str, ...]:
+    """Which registry keys ONE requested quantity needs. Same table, same order, narrower input."""
+    r = r.normalised()
+    return _keys_for(r.observable, r.granularity, tuple(r.regulatory_dependencies))
+
+
+def required_capabilities(req: Requirement) -> tuple[str, ...]:
+    """Which registry keys this requirement needs. Order is stable so a decision is reproducible.
+
+    With readouts present this is the UNION over them plus the whole-question reading -- the honest answer to
+    "what does this turn touch". It is deliberately NOT what a narrowed decision admits: `_decide_readouts`
+    sets `Decision.required_capabilities` to the admitted readouts' keys alone.
+    """
+    req = req.normalised()
+    keys: list[str] = list(_keys_for(req.observable, req.granularity, tuple(req.regulatory_dependencies)))
+    for r in req.readouts:
+        for k in readout_capabilities(r):
             if k not in keys:
                 keys.append(k)
     return tuple(keys)
@@ -279,10 +347,198 @@ def _modes_representing_all(keys: tuple[str, ...]) -> tuple[str, ...]:
                  if all(representable(k, m) for k in keys if k in C._BY_KEY))
 
 
+def _union_within_class(readouts: tuple[Readout, ...]) -> tuple[tuple[Readout, ...], str]:
+    """Within one turn, readouts of the SAME observable and granularity get the union of their dependencies.
+
+    MEASURED, AND IT IS WHY THIS FUNCTION EXISTS. The first live run of the readout branch parsed S1's
+    read-back into six readouts, all of them `trna_charging` at `per_isoacceptor`, and attached
+    `stringent_response` to five of them and not to the sixth. No reading of that turn makes "the charged
+    fraction at each dose" depend on the alarmone while "the wildtype's charged-fraction stability" does not;
+    the split is incoherent extraction. The consequence was worse than the refusal it replaced: the five that
+    carried the dependency were refused, the sixth was admitted, and the turn ran NARROWED to the one readout
+    that was not the question -- the adjudication dropped, the footnote answered, $1.14 spent.
+
+    So the incoherence is resolved CONSERVATIVELY: toward more requirements, never fewer. A dependency the
+    parser saw in one member of a class is applied to the whole class, which cannot be used to get past a
+    refusal and removes the "answer the footnote, drop the question" outcome -- with the union, that turn is
+    refused as a whole, which is the honest verdict for the parse that produced it.
+
+    Returns the adjusted readouts and, when anything changed, the note that says so.
+    """
+    by_class: dict[tuple[str, str], list[str]] = {}
+    for r in readouts:
+        by_class.setdefault((r.observable, r.granularity), [])
+        for dep in r.regulatory_dependencies:
+            if dep not in by_class[(r.observable, r.granularity)]:
+                by_class[(r.observable, r.granularity)].append(dep)
+    out, changed = [], []
+    for r in readouts:
+        deps = tuple(by_class[(r.observable, r.granularity)])
+        if set(deps) != set(r.regulatory_dependencies):
+            changed.append((r.label(), sorted(set(deps) - set(r.regulatory_dependencies))))
+        out.append(Readout(r.quantity, r.observable, r.granularity, deps))
+    if not changed:
+        return tuple(out), ""
+    detail = "; ".join(f"{lab!r} gains {gained}" for lab, gained in changed[:4])
+    return tuple(out), (
+        f"{len(changed)} readout(s) carried fewer dependencies than their own observable/granularity class did "
+        f"in this turn, which is incoherent extraction rather than a distinction: the class union is applied to "
+        f"all of them ({detail}). Conservative by construction — it can only add requirements.")
+
+
+def _decide_readouts(req: Requirement, mode: str) -> Decision:
+    """D39: decide each REQUESTED quantity, then combine. The same lookup, applied where it belongs.
+
+    THE COMBINATION RULE, which is the whole of the judgement:
+      * every readout representable  -> answer (or propose, if the mode holds no runs: a data gap is not a
+        limit of the model, exactly as in the single-question path);
+      * some representable, some not -> answer for the ones that are, and the others are NAMED and kept out of
+        the admission. Refusing the turn would be the over-refusal failure this module exists to avoid: a turn
+        asking for four computable things and one uncomputable one is four-fifths answerable, and the honest
+        response is the four with the fifth named, not silence;
+      * none representable           -> refuse, with the same text the single-question path produces.
+
+    WHY THE TOP-LEVEL DEPENDENCIES ARE REPORTED AND NOT REQUIRED HERE. The whole-text reading is what
+    mis-refused: a turn that says "the control which would equalise the feedback is not expressible in this
+    mode" names a mechanism without asking for it. A dependency the parser attached to the turn but to no
+    readout is therefore recorded in `notes` -- visible to an auditor, and not a requirement. A dependency
+    attached to a readout IS required, which is what keeps this from being a bypass.
+    """
+    d = Decision(verdict="answer", mode=mode, requirement=req)
+    admitted: list[dict] = []
+    refused: list[dict] = []
+    adm_keys: list[str] = []
+    blocking: list[str] = []
+    rows: list[dict] = []
+    seen_rows: set[str] = set()
+    reasons: list[str] = []
+
+    readouts, union_note = _union_within_class(req.readouts)
+    if union_note:
+        d.notes.append(union_note)
+
+    # An out-of-vocabulary dependency is IGNORED by the lookup (the ignorance rule), and silence about it is
+    # the thing to avoid: one live parse returned `gene_knockout` -- an observable, not a dependency -- in this
+    # field, and nothing anywhere said so. Named, never treated as absent evidence.
+    unknown_deps = sorted({dep for r in readouts for dep in r.regulatory_dependencies
+                           if dep not in DEPENDENCY_REQUIRES}
+                          | {dep for dep in req.regulatory_dependencies
+                             if dep not in DEPENDENCY_REQUIRES})
+    if unknown_deps:
+        d.notes.append(f"the parser named {unknown_deps} as regulatory dependencies and the registry declares "
+                       "no such mechanism, so they require nothing; reported because an extraction outside the "
+                       "controlled vocabulary is a parser fault worth seeing, not a capability claim")
+
+    for r in readouts:
+        keys = readout_capabilities(r)
+        rec = {**r.to_dict(), "required_capabilities": list(keys)}
+        if not keys:
+            d.notes.append(
+                f"no declared capability covers the requested {r.label()!r} "
+                f"(observable={r.observable!r}, granularity={r.granularity!r}); proceeding, because an "
+                "undeclared mechanism is not evidence of absence")
+            admitted.append(rec)
+            continue
+        for k in keys:
+            if k not in seen_rows:
+                seen_rows.add(k)
+                rows.append(C.check(k, mode))
+        absent = [k for k in keys if representable(k, mode) is False]
+        unknown = [k for k in keys if representable(k, mode) is None]
+        if unknown:
+            d.notes.append(f"undetermined for {unknown} on {r.label()!r} (unknown key or mode) — "
+                           "not treated as absent")
+        if absent:
+            rec["blocking"] = absent
+            refused.append(rec)
+            for k in absent:
+                if k not in blocking:
+                    blocking.append(k)
+            for row in rows:
+                if row["capability"] in absent:
+                    reasons.append(str(row.get("refusal")
+                                       or f"{row['capability']} is not represented in {mode}"))
+            continue
+        for k in keys:
+            if k not in adm_keys:
+                adm_keys.append(k)
+        admitted.append(rec)
+
+    # A dependency the parser hung on the turn rather than on any readout: reported, never required.
+    on_readouts = {dep for r in req.readouts for dep in r.regulatory_dependencies}
+    loose = [dep for dep in req.regulatory_dependencies
+             if dep not in on_readouts and DEPENDENCY_REQUIRES.get(dep)]
+    if loose:
+        d.notes.append(
+            f"the turn mentions {loose} but asks for no quantity that rides on them, so they are recorded and "
+            "not required; a mechanism named as a limit or as out of scope is not a requested readout")
+
+    d.rows = tuple(rows)
+    d.admitted_readouts = tuple(admitted)
+    d.refused_readouts = tuple(refused)
+    d.blocking = tuple(blocking)
+
+    if refused and not admitted:
+        d.verdict = "refuse"
+        d.required_capabilities = tuple(adm_keys) or tuple(
+            k for r in refused for k in r["required_capabilities"])
+        d.reason = "\n\n".join(dict.fromkeys(reasons))
+        every = tuple(dict.fromkeys(k for r in req.readouts for k in readout_capabilities(r)))
+        common = _modes_representing_all(every)
+        with_runs = [m for m in common if m in modes_with_runs()]
+        if with_runs:
+            d.route = with_runs[0]
+            d.notes.append(f"all required capabilities are represented together in {d.route}, "
+                           "and the corpus holds runs in it")
+        elif common:
+            d.route = common[0]
+            d.notes.append(f"all required capabilities are represented together in {d.route}, "
+                           "but no run exists in that mode — answering would need a new simulation")
+        else:
+            d.notes.append("no single elongation model represents every requirement at once")
+        return d
+
+    d.required_capabilities = tuple(adm_keys)
+
+    for rec in refused:
+        d.notes.append(f"narrowed: {rec['quantity'] or rec['observable']!r} cannot be answered under {mode} "
+                       f"({', '.join(rec['blocking'])}); it is excluded from the admission, so a tool that "
+                       "reads it anyway is marked as reaching beyond what was admitted")
+    if refused:
+        d.notes.append("answer the admitted readouts and say which was dropped and why; do not report a "
+                       "number for a dropped one")
+
+    for k in adm_keys:
+        cal = getattr(C._BY_KEY.get(k), "calibrated", "")
+        if cal:
+            d.notes.append(f"calibrated, not predicted ({k}): {cal}")
+        cav = getattr(C._BY_KEY.get(k), "caveat", "")
+        if cav:
+            d.notes.append(f"answered with a caveat ({k}): {cav}")
+
+    runs = modes_with_runs()
+    if adm_keys and mode not in runs:
+        d.verdict = "propose"
+        d.reason = (f"every admitted readout is represented under {mode}, but the corpus holds no runs in that "
+                    f"mode (runs exist in: {', '.join(runs) or 'none'}). This is a data gap, not a limit of "
+                    f"the model.")
+        d.proposal = {"elongation_model": mode, "needs": list(adm_keys),
+                      "why": "the requested readouts are representable here; what is missing is a run to read"}
+        return d
+
+    kept = len(admitted)
+    d.reason = (f"{kept} of {len(req.readouts)} requested readout(s) are representable in {mode} and the "
+                f"corpus holds runs in it" if refused else
+                f"all {kept} requested readout(s) are representable in {mode} and the corpus holds runs in it")
+    return d
+
+
 def decide(req: Requirement, mode: str | None = None) -> Decision:
     """Requirement -> answer / refuse / propose. No model is consulted here, by design."""
     req = req.normalised()
     mode = mode or C.DEFAULT_MODE
+    if req.readouts:
+        return _decide_readouts(req, mode)
     keys = required_capabilities(req)
     d = Decision(verdict="answer", mode=mode, requirement=req, required_capabilities=keys)
 
@@ -407,9 +663,35 @@ _PARSE_TOOL = {
                                                        "present or absent, depends on combined_activation"},
             "evidence_coverage": {"type": "string",
                                   "description": "what would have to exist to support an answer, in one clause"},
+            "readouts": {
+                "type": "array",
+                "description": "EVERY quantity this turn asks to have reported, one entry each, in the order "
+                               "asked. List a quantity only if the turn asks for it to be reported. Do NOT "
+                               "list a quantity the turn names in order to state a LIMIT, to place it OUT OF "
+                               "SCOPE, to rule out a control, or to say it is not available -- those are "
+                               "constraints on the answer, not requests. For a turn that asks one thing, one "
+                               "entry; for a turn that asks nothing (a statement, an instruction), leave it "
+                               "empty.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "quantity": {"type": "string",
+                                     "description": "the turn's own words for what it wants reported"},
+                        "observable": {"type": "string", "enum": list(OBSERVABLES),
+                                       "description": "the quantity to be read, for THIS readout"},
+                        "granularity": {"type": "string", "enum": list(GRANULARITIES),
+                                        "description": "the resolution THIS readout demands"},
+                        "regulatory_dependencies": {
+                            "type": "array", "items": {"type": "string", "enum": list(DEPENDENCY_REQUIRES)},
+                            "description": "mechanisms THIS readout's own answer rides on, by the same rules "
+                                           "as the top-level field"},
+                    },
+                    "required": ["quantity", "observable", "granularity", "regulatory_dependencies"],
+                },
+            },
         },
         "required": ["entity", "intervention", "observable", "granularity", "regulatory_dependencies",
-                     "evidence_coverage"],
+                     "evidence_coverage", "readouts"],
     },
 }
 
@@ -446,8 +728,31 @@ _PARSE_SYSTEM = (
     "question asked in a medium that stays constant does not. A question about how strongly an operon is induced "
     "where two or more activators act on it at once (nitrate reductase narGHJI under FNR and NarL without oxygen "
     "and with nitrate), or how much one activator contributes when another is present or absent (does losing FNR "
-    "abolish nitrate induction), depends on combined_activation."
+    "abolish nitrate induction), depends on combined_activation.\n\n"
+    "SEPARATE WHAT THE TURN ASKS FOR FROM WHAT IT ONLY MENTIONS. Fill `readouts` with every quantity the turn "
+    "asks to have reported, one entry each, each with its own observable, granularity and dependencies. A "
+    "quantity the turn names in order to state a LIMIT ('per-gene tRNA abundance is not represented, so that "
+    "rival is out of scope'), to rule out a control ('the control that would equalise the feedback is not "
+    "expressible here'), or to say something is unavailable, is NOT a readout: it is a constraint on the "
+    "answer. Listing it would make the turn ask for the very thing it just set aside. The top-level "
+    "`observable` and `granularity` stay the turn's PRIMARY readout; `regulatory_dependencies` at the top "
+    "level is your reading of the whole turn and may include mechanisms it only mentions."
 )
+
+
+def _readouts_from(raw: Any) -> tuple[Readout, ...]:
+    """The parser's `readouts` array -> Readouts. Anything malformed is dropped rather than guessed at: a
+    requirement with no readouts decides on the single-question path, which is the behaviour this change was
+    built to leave alone."""
+    out: list[Readout] = []
+    for item in (raw or ()):
+        if not isinstance(item, dict):
+            continue
+        out.append(Readout(quantity=str(item.get("quantity", "")),
+                           observable=str(item.get("observable", "other")),
+                           granularity=str(item.get("granularity", "other")),
+                           regulatory_dependencies=tuple(item.get("regulatory_dependencies") or ())))
+    return tuple(out)
 
 
 def parse(question: str, *, model: str | None = None, client: Any = None) -> Requirement:
@@ -476,7 +781,8 @@ def parse(question: str, *, model: str | None = None, client: Any = None) -> Req
             observable=str(d.get("observable", "other")), granularity=str(d.get("granularity", "other")),
             regulatory_dependencies=tuple(d.get("regulatory_dependencies") or ()),
             evidence_coverage=str(d.get("evidence_coverage", "")),
-            raw_question=question, parser=model).normalised()
+            raw_question=question, parser=model,
+            readouts=_readouts_from(d.get("readouts"))).normalised()
     except Exception as e:                                       # noqa: BLE001 -- the cause belongs in the note
         return Requirement(raw_question=question, parser=f"{model} (failed: {type(e).__name__})").normalised()
 

@@ -162,9 +162,17 @@ def protein_clock(design: str, gene: str | None = None) -> dict:
     gene = gene or (targets[0] if targets else None)
     if not gene:
         return {"error": f"could not infer the target gene from '{design}' — pass `gene=` explicitly"}
+    # EVERY refusal below carries what the DESIGN declares, because `knocks_out` is resolved from the design
+    # string and not from any trajectory: a fact that survives when the measurement is present must survive
+    # when it is absent. Caught 2026-11-30 by `test_a_fact_resolved_from_the_declaration_survives_an_absent_
+    # measurement`, which had been SKIPPING since a deposit reclaimed the last local knockout raw — the guard
+    # was dark, and the defect it exists for was sitting under it.
+    declared = {"design": design, "gene": gene, "knocks_out": targets,
+                **({"not_measured_here": others} if others else {})}
     runs = raw.seed_runs(design)
     if not runs:
-        return {"error": f"no local raw simOut for '{design}' — the protein clock needs per-generation counts"}
+        return {**declared, "reason": "no_local_raw",
+                "error": f"no local raw simOut for '{design}' — the protein clock needs per-generation counts"}
     # resolve the gene -> monomer id via the committed scope cache (same map the KO footprint uses)
     entry = (scope._gene_scope() if hasattr(scope, "_gene_scope") else {}).get(gene) if gene else None
     monomer = (entry or {}).get("monomer_id") if isinstance(entry, dict) else None
@@ -193,14 +201,14 @@ def protein_clock(design: str, gene: str | None = None) -> dict:
             if r.get("seed") not in used:
                 used.append(r.get("seed"))
     if len({g for g, _v in series}) < 3:
-        return {"error": f"need >=3 generations of local raw for '{design}' (found "
-                         f"{len({g for g, _v in series})}) — the protein clock needs depth",
-                "design": design, "gene": gene}
+        return {**declared, "reason": "insufficient_depth",
+                "error": f"need >=3 generations of local raw for '{design}' (found "
+                         f"{len({g for g, _v in series})}) — the protein clock needs depth"}
     xs = [float(g) for g, v in series if v > 0]
     ys = [math.log2(v) for _g, v in series if v > 0]
     fit = _ols(xs, ys)
     if not fit:
-        return {"error": "could not fit", "design": design, "gene": gene}
+        return {**declared, "error": "could not fit"}
     slope, ci = fit["slope"], fit["ci95"]
     consistent = bool(ci and ci[0] <= PREDICTED_SLOPE <= ci[1])
     return {

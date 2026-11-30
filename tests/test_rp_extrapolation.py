@@ -20,8 +20,12 @@ pytest.importorskip("pandas")
 
 @pytest.fixture(scope="module")
 def corpus():
-    if not R.MANIFEST.is_file():
-        pytest.skip("no corpus manifest on this machine")
+    # The shard SET, not one shard's NAME. Guarding on `corpus-compact.parquet` made these four tests skip
+    # with "no corpus manifest on this machine" the moment a tombstone triggered a compaction and renamed the
+    # consolidated shard -- the manifest was right there, and RP-DEC's evidence stopped being re-derivable
+    # without anything going red. A skipped check is decoration.
+    if not R.manifest_present():
+        pytest.skip(f"no manifest shard under {R.MANIFEST_DIR} on this machine")
     return R.corpus_exposure()
 
 

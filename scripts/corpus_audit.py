@@ -53,6 +53,10 @@ def _rows() -> list[dict]:
     # naive `cols.split(", ")` mid-expression and produced a column called `'steady_state')`.
     names = ["id", "label", "perturbation", "condition", "timeline", "seed", "qc", "reportable", "crashed",
              "crash_type", "generations", "gens_reached", "simout_path", "kb_sha256", "operons",
+             # QC-ELONG: the two columns `qc.collapse_check` needs to say whether the translation-collapse rule
+             # was ever applied to a row. Without them the report counts QC VERDICTS and cannot say which of
+             # them were reached by every rule and which by all but one.
+             "effective_elongation_rate", "per_generation", "model_sha256",
              "elongation_model"]
     cols = ", ".join(names[:-1]) + ", " + manifest.elongation_sql("elongation_model")
     return [dict(zip(names, r)) for r in con.execute(f"SELECT {cols} FROM {q}").fetchall()]
@@ -120,6 +124,8 @@ def _design_of(r: dict) -> tuple:
 
 
 def audit() -> dict:
+    from cellarium import corpus_schema
+    from cellarium import qc as qc_rules
     rows = _rows()
     tars = _hf_archives()
     for r in rows:
@@ -241,6 +247,11 @@ def audit() -> dict:
         "raw_gone": sum(1 for r in rows if not r["raw_anywhere"]),
         "raw_gone_reportable": sum(1 for r in rows if not r["raw_anywhere"] and r["reportable"]),
         "qc": dict(collections.Counter(r["qc"] for r in rows)),
+        # QC-ELONG. A verdict count says what each rule decided; this says what one of them was ASKED. The
+        # translation-collapse rule is silent when the elongation channel was not read, and a silent rule left
+        # the run `ok` and reportable, so the two numbers are not interchangeable.
+        "collapse_check": qc_rules.collapse_check_coverage(rows),
+        "unrecorded_model_source": corpus_schema.unrecorded_source_conflicts(rows),
         "by_arm": dict(collections.Counter(
             f"{str(r['kb_sha256'])[:8]}/{r['operons']}/{r['elongation_model']}" for r in rows)),
     }
@@ -262,6 +273,34 @@ def report(a: dict) -> None:
     for k, v in sorted(t["qc"].items(), key=lambda kv: -kv[1]):
         print(f"  {str(k):22} {v:>4}")
     print()
+
+    # QC-ELONG. A verdict count says what each rule DECIDED; this says what one of them was ASKED. The
+    # translation-collapse rule is silent when the elongation channel was never read, and a silent rule leaves
+    # the run `ok` and reportable -- so "9 translation_collapse" above and "the rule ran on every row" are two
+    # different claims, and only the first was ever written down.
+    c = t.get("collapse_check") or {}
+    if c:
+        print(f"TRANSLATION-COLLAPSE CHECK  (fires below {c.get('threshold_aa_per_s')} aa/s; silent when the "
+              f"elongation channel was not read)")
+        for k, v in sorted((c.get("by_state") or {}).items()):
+            print(f"  {k:22} {v:>4}   of which reportable: {(c.get('reportable_by_state') or {}).get(k, 0)}")
+        print(f"  reportable rows with NO evidence the rule ever ran: "
+              f"{c.get('reportable_with_no_evidence_the_check_ran')} of {c.get('n_reportable')}"
+              f"   {c.get('reportable_with_no_evidence_by_mode') or {}}")
+        print()
+
+    # ARM-2. `arm_conflicts` compares known against known; this is the other direction, which the arm keys
+    # cannot see: a row whose provenance is absent while its arm-mates' is recorded.
+    u = t.get("unrecorded_model_source") or []
+    if u:
+        print("UNRECORDED MODEL SOURCE  (absent is not equal: these rows share an arm with rows that record it)")
+        for d in u:
+            a = d["arm"]
+            print(f"  {str(a['kb_sha256'])[:8]}/{a['operons']}/{a['elongation_model']:14} "
+                  f"{d['n_unrecorded']:>4} of {d['n_in_arm']:>4} rows  ({d['fraction_unrecorded']:.0%})")
+        print("  a high fraction means provenance recording began later than those runs; a low one means a")
+        print("  minority whose instrument cannot be named.")
+        print()
     print("ARMS  (re-run packages; a partially migrated corpus keeps complete comparable sets)")
     for k, v in sorted(t["by_arm"].items(), key=lambda kv: -kv[1]):
         print(f"  {k:44} {v:>4} rows")

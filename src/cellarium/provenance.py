@@ -181,6 +181,47 @@ def _local_user() -> str | None:
         return None
 
 
+def _pseudonym(prefix: str, value: str | None) -> str:
+    """A stable, non-plaintext token for one machine-identifying string.
+
+    STABLE because `contributor` is how a reader attributes a row, and a token that changed between runs would
+    split one contributor into many. Derived with SHA-256 and truncated, which is honest about what it is and
+    is NOT: a pseudonym, not a secret. Anyone who guesses the username can confirm the match. It takes the name
+    out of the artefact; it does not make the contributor unknowable, and nothing here should be described as
+    if it did.
+    """
+    import hashlib
+    if not value:
+        return f"{prefix}-unknown"
+    return f"{prefix}-{hashlib.sha256(value.encode('utf-8')).hexdigest()[:8]}"
+
+
+def contributor_id(user: str | None = None) -> str:
+    """The `contributor` to stamp on a new manifest row, pseudonymised at WRITE time (PRIV-1 d).
+
+    e8203b5 pseudonymised the shipped shards once and left the writer stamping `getpass.getuser()`, so every
+    row written after it carried the name again — 225 local rows by 2026-11-30, plus the shard FILENAME, which
+    reached the public corpus as `<user>-compact.parquet`. Pseudonymising the published copy of a value a
+    writer keeps regenerating is a cleanup, not a fix.
+
+    Safe for identity: the dedup key is `id@@normalised_simout_path` and does not include this column
+    (checked, 2026-11-30 — an earlier note of mine said it did and was wrong), and the only consumer is
+    `survey.contributor_of`, which reports the value and never compares it to the local user.
+    """
+    return _pseudonym("contributor", user if user is not None else _local_user())
+
+
+def host_id(host: str | None = None) -> str:
+    """The `host` to stamp on a new manifest row. Same rules as `contributor_id`."""
+    if host is None:
+        try:
+            import socket
+            host = socket.gethostname()
+        except Exception:
+            host = None
+    return _pseudonym("host", host)
+
+
 def portable_text(text):
     """`text` as a public artefact may carry it: the local username written as ${USER} (D35).
 
