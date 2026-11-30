@@ -168,3 +168,45 @@ def test_no_local_manifest_shard_carries_the_username_in_its_name():
     named = [str(p.relative_to(manifest.MANIFEST_DIR)) for p in manifest.MANIFEST_DIR.rglob("*")
              if user in p.name.lower()]
     assert not named, f"manifest files still named after the local user: {named}"
+
+def test_no_writer_stamps_this_machines_hostname_into_a_tracked_file():
+    """PRIV-1, the general form. Two writers had already been caught stamping an identifier into an artefact
+    that gets committed: the manifest's `contributor`/`host` columns, and `calibration._host_key`, which put
+    the hostname into `data/calibration/resource_observations.json` — a TRACKED file, 418 times. Both were
+    found only after the cleaned artefact had been re-dirtied, so this pins the WRITERS.
+
+    `platform.node()` and `socket.gethostname()` are the two ways to reach the hostname. Nothing under
+    `src/cellarium` may call either outside `provenance.py`, which is where the pseudonym is made.
+
+    AST, NOT GREP, and that is not a stylistic preference. The first version of this guard searched each line
+    for a regular expression, and the expression it ended up holding had a literal BACKSPACE byte where a word
+    boundary was meant — put there by an escaping layer between the text I wrote and the file. It could not
+    match anything. It passed while `calibration.py` called the hostname three lines below its own docstring,
+    and it passed again when that call was deliberately mutated back in: an instrument that cannot fail.
+    A parse also cannot be fooled by prose, which a line search was: the docstring above names both functions
+    and calls neither.
+    """
+    import ast
+    offenders = []
+    for path in sorted((REPO / "src" / "cellarium").glob("*.py")):
+        if path.name == "provenance.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            pair = (getattr(node.func.value, "id", None), node.func.attr)
+            if pair in {("platform", "node"), ("socket", "gethostname")}:
+                offenders.append(f"{path.name}:{node.lineno}: {pair[0]}.{pair[1]}()")
+    assert not offenders, ("these reach for the hostname directly instead of `provenance.host_id()`:\n  "
+                           + "\n  ".join(offenders))
+
+
+def test_the_calibration_host_key_is_a_pseudonym():
+    import platform
+
+    from cellarium import calibration
+    key = calibration._host_key()
+    assert platform.node().lower() not in key.lower(), key
+    assert key.startswith("host-") and key.endswith(platform.system())
+    assert calibration._host_key() == key, "the key must be stable or every observation becomes its own machine"

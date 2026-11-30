@@ -1025,7 +1025,7 @@ def _level_matches(role: str, span: str) -> list[dict]:
         for m in _SETPOINT.finditer(text):
             # GUARDED, like a function word, and this one was MEASURED on live traffic rather than
             # feared: an unguarded decimal read `1.3 \pm 0.2 generations` as a setpoint of 0.2 and
-            # `\mu pprox 0.95 h^-1` -- a GROWTH RATE -- as a setpoint of 0.95. A bare decimal is the
+            # `\mu approx 0.95 h^-1` -- a GROWTH RATE -- as a setpoint of 0.95. A bare decimal is the
             # most ambiguous token in a document, so it counts only where a value goes.
             out.append({"spelling": m.group(1), "declared": "a decimal fraction", "level": m.group(1),
                         "start": m.start(1), "end": m.end(1),

@@ -52,8 +52,19 @@ _STALE_DAYS = 180.0                # older than this is history, not calibration
 
 
 def _host_key() -> str:
-    """Observations are per-machine. A per-sim RAM figure from another host is not evidence about this one."""
-    return f"{platform.node()}|{platform.system()}"
+    """Observations are per-machine. A per-sim RAM figure from another host is not evidence about this one.
+
+    PSEUDONYMISED (PRIV-1, 2026-11-30). This returned `platform.node()` — the real hostname — and the file it
+    is written into is TRACKED, so 418 records carried this machine's name into the public repository. Found
+    by a repo-wide scan after the push of D39-D43 was refused for information leakage; the same
+    "the artefact was cleaned, the writer was not" shape as the manifest's `contributor` column, and the
+    reason the writer is fixed here rather than the file alone.
+
+    The key only has to be STABLE and machine-distinguishing, which a pseudonym is. `platform.system()` stays
+    in clear: it is the operating system, not an identifier, and the records are read per platform.
+    """
+    from . import provenance
+    return f"{provenance.host_id()}|{platform.system()}"
 
 
 def _load() -> list[dict]:

@@ -2395,3 +2395,45 @@ One more, NOT fixed: `test_no_run_on_disk_is_invisible_to_the_manifest` still re
 as an unindexed design. `manifest.reconcile_disk()` called directly from the repo root returns no orphans at
 all, so the test and a plain call disagree about what is on disk — an environment difference (conftest loads
 `.env` before anything freezes its configuration) rather than a corpus defect. Left for its own look.
+
+## D44
+
+**A CI failure of my own making, and the guard that moves it in-house.**
+
+The eight tombstones of D40 were committed as a RECORD (`data/manifest/dropped.json` plus the ledger) while
+the shard move they imply was held back under the standing instruction not to commit the manifest shards. The
+local suite passed, because this machine's working tree has both halves. CI starts from a clone, which has the
+record and not the move, and failed three tests: eight tombstoned rows reachable through
+`data/manifest/*.parquet`, 61 rows quarantined for 69 tombstones, and a second quarantine pass still finding
+eight to move. A repository holding half of a tombstone is worse than one holding neither.
+
+Resolved by reverting the record in the repository and keeping it locally: the committed tree is
+self-consistent again (0 reachable, 61 quarantined for 61 tombstones, verified against the staged objects
+before pushing), the tombstones stand on this machine, and `docs/CORPUS_LEDGER.md` says in the entry itself
+that the manifest half is pending. Lifting the hold for `data/manifest/` is on the decision list.
+
+`tests/test_committed_tree_tombstones.py` asks the same question of the COMMITTED objects — `git show HEAD:…`
+for `dropped.json` and each shard — rather than of the working tree. This repository's "absence needs an
+absent machine" lesson in its sharpest form: the local suite could not have caught this, because it was
+looking at the half of the state that was consistent. The new module fails against the broken HEAD and passes
+against the fixed one, which is how it was verified rather than assumed.
+
+The fourth CI failure, `survey_corpus` over its 20,000-character cap, is pre-existing and was NOT caused by
+today's work: the same assertion reads 29,922 in the D38 baseline and 29,860 now, so the payload shrank
+slightly. Checked before attributing it.
+
+Also in this commit: `calibration._host_key()` returned `platform.node()` — the real hostname — into
+`data/calibration/resource_observations.json`, which is TRACKED, 418 times. The same "the artefact was cleaned
+once, the writer never was" shape as the manifest's `contributor` column (D41), found by a repository-wide
+scan after a push was refused for information leakage. The writer is pseudonymised and the 418 local records
+migrated so the calibration cache keeps matching; the committed copy still carries the hostname and is held
+with the rest of that file.
+
+**The guard written for it was decoration, and that is worth recording.** Its regex reached the file as
+`"\x08(platform\.node|…)"` — a literal BACKSPACE byte where a word boundary was meant, inserted by an
+escaping layer between the text and the file. It could not match anything: it passed while `calibration.py`
+called the hostname three lines below its own docstring, and passed again when that call was deliberately
+mutated back in. It is now an AST walk over every call node, which no escaping layer and no prose can fool,
+and both guards fail under the mutation. A scan for stray control bytes across the tree found one more, in an
+`extraction.py` comment, from the same hazard. Three instruments today were born unable to fail — the archive
+scrub's name check, this one, and the first version of the gate's narrowing rule.
