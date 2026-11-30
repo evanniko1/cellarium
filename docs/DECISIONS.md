@@ -2118,3 +2118,74 @@ domain goes to both daughters; here one did.
 
 **Tests.** One new test, which failed before the entry. The existing rule that every named traceback identity has a
 fixture failed when the new fixture was hidden.
+
+## D37 — ARM-2 narrowed by reproduction: only the August 6 kinetic rows are a different configuration — 2026-11-30
+
+**The question (ARM-2, open since 2026-11-27).** The kinetic arm on fit 5f19d040 pools 29 rows from three dates
+under one label, `#elong:kinetic`. Two configurations were known to differ in their charging flags, so every
+kinetic analysis pooled them as seeds of one design. Promoting `model_sha256` into `ARM_KEYS` was the proposed fix,
+but it cannot partition rows whose model source is NULL, so the question was which rows actually belong together.
+
+**Settled by evidence, not inference.** `evals/arm2_repro.py` reruns one run of a group under today's code on the
+byte-identical fit and compares generation 0 file by file, wall-clock fields set aside — the S2 reproduction
+precedent. Result (`evals/results/arm2_repro.json`):
+- **The August 28 argS rows (4, `a4497e17+be37a355614ef9b8`) REPRODUCE.** 311 shared files, 19 differing, all of
+  them wall clock (the `EvaluationTime` table, `Main/attributes.json` start and end times, `shell.log`'s Runtime
+  line), none beyond. They are today's configuration and may stay in the arm.
+- **The August 28 rebuild rows' code reproduces too**, at the seed whose output survives. Their own two manifest
+  rows crashed at generation 0 and are not reportable.
+- **The August 6 rows (8) cannot be reproduced at all.** They ran with `trna_charging` and `translation_supply`
+  also enabled alongside kinetic charging; selecting a kinetic mode forces both False in current code
+  (`scriptBase.py`), so the configuration is unreachable by construction. These are the rows that need separating.
+
+So ARM-2's scope is one third of what it looked like: 8 rows, not 14, and no change to `ARM_KEYS` is needed to
+stop the pooling once they carry their own identity.
+
+**The instrument was made to fail first.** The comparison's first version reported 17 differences for every pair.
+All 17 were in `EvaluationTime`, which is wall clock and which it was written to exclude: its test read the first
+path component, which is the seed directory, not the table name. The fixed version carries a positive control — a
+knockout against a wildtype, same file layout — which must not reproduce and reports 270 differences beyond wall
+clock. Without it this check would have been an instrument that had never been seen to fail in either direction.
+
+**Not implemented here.** Giving the 8 rows their own label cannot go through `Design.elongation_model`: a strict
+field validator admits only the three declared modes, and a configuration the model cannot run must not be
+presented as a fourth. The options differ in blast radius and change what the corpus reports, so the choice is
+recorded for decision (WAITING_ON_YOU, ARM-2).
+
+## D38 — A seed directory that holds no simOut is not a seed with local raw — 2026-11-30
+
+**What happened.** `raw.seed_runs` promises "every seed of the design that has raw simOut ON LOCAL DISK" and tested
+only that the seed's run root exists. A crashed run leaves that root behind carrying `design.json` and `sim.log`
+and no simOut whatsoever, so such a seed was returned — with `n_gens: 0` — as a seed with local raw.
+
+The chain it produced, measured today:
+- the 19-run deposit reclaimed the readable seeds of `gene_knockout/KO:relA#tl:93af15#ic:with_aa`;
+- its crashed seed was then the only local one, so `conformance.raw_backed_designs` reported the design as
+  raw-backed;
+- the tool-conformance sweep picked it as its probe, and all nine tools it reached answered "no local raw";
+- the coverage pin went red as though the tools had regressed.
+
+Absence reading as presence, the defect this repository keeps paying for.
+
+**What changed.** A seed counts only when its root holds at least one simOut directory. `n_gens: 0` is no longer
+returned as a present seed.
+
+**The fixture had two faults of its own, and the first fix for it was wrong.**
+- It re-sorted `raw_backed_designs` — documented as most-seeds-first — ascending and took `[0]`, so it probed the
+  LEAST covered knockout available. Corrected to take the best.
+- Replacing the knockout preference with "best available design of any kind" looked like a generalisation and was
+  a silent weakening: probing `wildtype/basal` with 22 local seeds reached TWO tool/grain pairs, against the nine
+  a single-seed knockout reached, because most of these tools need a perturbation and a reference to engage.
+  The fixture now REQUIRES a knockout design and skips with a named reason when none is local, rather than
+  reporting a vacuous sweep as a regression in the tools.
+- The coverage bound stays at 10. The failure message names the probe design and its local seed count, so a
+  future red is diagnosable as data or as tools.
+
+**Open, and deliberately not hidden.** With no knockout design's raw on this machine the sweep now SKIPS, and a
+skipped check is decoration. Restoring it needs 2.91 GB over two archives from the public corpus, which is a
+download and so is the user's call (WAITING_ON_YOU, SWEEP-RAW).
+
+**Tests.** Three in `tests/test_raw_seed_presence.py`: a crashed root is not local raw, a readable root still is,
+and the design-level read counts only readable seeds. Two failed before the change. The 28 other tests in the
+five modules that call `seed_runs` pass; the two conformance failures beside this one are among the fourteen
+already standing before today.

@@ -1,0 +1,50 @@
+{
+ "batch": "arm2_repro",
+ "sim_path": "kport5f19",
+ "parallel": 7,
+ "min_free_gb": 40,
+ "priority": -1,
+ "keep_raw": true,
+ "gates": {},
+ "decided_by": "the user, 2026-11-30: \"we need to disentangle them\" (ARM-2); two local runs, no API spend",
+ "why": "The kinetic arm on fit 5f19d040 pools rows from three configurations. The 2026-08-06 seeds ran with the steady-state tRNA charging and translation supply also on, which today's code cannot produce; they get their own label. The 2026-08-28 rows ran today's flags under older model code (overlay be37a355, or unrecorded). Whether they may stay in today's arm is settled by evidence: rerun one of each under today's code on the same fit and compare generation 0 byte for byte, wall-clock fields set aside (the S2 precedent). parallel 7: one slot beside the running batch The rebuild wildtype is reproduced at seed 1: its seed-0 run root holds only design.json.",
+ "compare_with": {
+  "ARM2-repro-argS-kinetic-s0": "runs_ko_argS_recheck/cellarium/gene_knockout_000644__elkinetic/000000/generation_000000",
+  "ARM2-repro-wildtype-kinetic-s1": "runs_rebuild_p1/cellarium/wildtype_184115__elkinetic/000001/generation_000000"
+ },
+ "runs": [
+  {
+   "id": "ARM2-repro-argS-kinetic-s0",
+   "design": {
+    "perturbation": "gene_knockout",
+    "condition": "KO:argS",
+    "params": {
+     "variant_index": 644
+    },
+    "elongation_model": "kinetic"
+   },
+   "seed": 0,
+   "generations": 1,
+   "group": "ARM2_repro",
+   "role": "run",
+   "stage": 1
+  },
+  {
+   "id": "ARM2-repro-wildtype-kinetic-s1",
+   "design": {
+    "perturbation": "wildtype",
+    "condition": "basal",
+    "params": {
+     "variant_index": 184115
+    },
+    "elongation_model": "kinetic"
+   },
+   "seed": 1,
+   "generations": 1,
+   "group": "ARM2_repro",
+   "role": "run",
+   "stage": 1
+  }
+ ],
+ "design_sha256": "8a227694a9a0f816b881c21929e30cf09d8b6083ec2203aca6399976610a404a"
+}

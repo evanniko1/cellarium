@@ -156,12 +156,24 @@ def seed_runs(design_or_id: str) -> list[dict]:
     out = []
     for r in sorted(sel, key=lambda r: (r.get("seed") if r.get("seed") is not None else 99)):
         root = _seed_root(r["id"])
-        if root:
-            # `elongation_model` rides along so a raw-reading tool can CHECK what it read rather than trusting
-            # the narrowing above — the channel it is about to average means different things per model.
-            out.append({"result_id": r["id"], "seed": r.get("seed"), "qc": r.get("qc"),
-                        "root": root, "n_gens": len(simout_dirs(root)),
-                        "elongation_model": r.get("elongation_model") or DEFAULT_MODE})
+        if not root:
+            continue
+        # THE DIRECTORY IS NOT THE DATA (D38). This tested only that the seed root exists, and a CRASHED run
+        # leaves its root behind carrying `design.json` and `sim.log` and no simOut whatsoever — so such a seed
+        # was returned with `n_gens: 0` as a seed "that has raw simOut ON LOCAL DISK", which is what this
+        # function's own docstring promises it is not. Measured 2026-11-30: once a deposit reclaimed the
+        # readable seeds of `gene_knockout/KO:relA#tl:93af15#ic:with_aa`, its crashed seed was the only local
+        # one left, `conformance.raw_backed_designs` called the design raw-backed, and the tool-conformance
+        # sweep probed it — every tool it reached then answered "no local raw" and the sweep's coverage
+        # collapsed. Absence that reads as presence.
+        gens = simout_dirs(root)
+        if not gens:
+            continue
+        # `elongation_model` rides along so a raw-reading tool can CHECK what it read rather than trusting
+        # the narrowing above — the channel it is about to average means different things per model.
+        out.append({"result_id": r["id"], "seed": r.get("seed"), "qc": r.get("qc"),
+                    "root": root, "n_gens": len(gens),
+                    "elongation_model": r.get("elongation_model") or DEFAULT_MODE})
     return out
 
 

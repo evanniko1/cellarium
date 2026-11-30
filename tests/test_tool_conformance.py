@@ -70,12 +70,28 @@ def recording_design() -> str:
 def fine_absence(calls) -> list:
     """The run- and channel-grain sweep, run ONCE for the whole module: it calls every measurement tool three
     times, so it is the most expensive sweep here."""
-    local = dict((k, n) for n, k in conformance.raw_backed_designs())
-    backed_ko = sorted((n, k) for k, n in local.items() if "/KO:" in k)
-    design = backed_ko[0][1] if backed_ko else next(iter(local), None)
-    if design is None:
-        pytest.skip("no design in this checkout has raw simOut locally")
-    return conformance.fine_absence_sweep(calls, design=design)
+    # `raw_backed_designs` returns MOST SEEDS FIRST, and this re-sorted the pairs ascending and took `[0]` —
+    # the LEAST covered design available, which is the opposite of what the sweep wants and contradicts the
+    # helper's own contract. It passed only while the least-covered knockout happened to carry enough seeds;
+    # once a deposit reclaimed the multi-seed knockouts it left a one-seed design and the coverage pin went red
+    # for a reason that had nothing to do with the tools.
+    #
+    # THE KNOCKOUT PREFERENCE IS LOAD-BEARING, and falling back to any design is not a smaller version of this
+    # sweep — it is a different and emptier one. Measured 2026-11-30: probing `wildtype/basal` with 22 local
+    # seeds reached TWO tool/grain pairs against the nine a one-seed knockout reached, because most of these
+    # tools need a perturbation and a reference to engage at all. So require a knockout and say what is missing
+    # when there is none, rather than reporting a vacuous sweep as a coverage regression in the tools.
+    backed_ko = [(n, k) for n, k in conformance.raw_backed_designs() if "/KO:" in k]
+    if not backed_ko:
+        pytest.skip("no knockout design has raw simOut on this machine, so this sweep cannot be exercised: "
+                    "restore one with hf.download_raw (the probe needs a perturbation and a reference, which a "
+                    "wildtype design does not give it)")
+    n_seeds, design = backed_ko[0]
+    rows = conformance.fine_absence_sweep(calls, design=design)
+    for r in rows:
+        r.setdefault("probe_design", design)
+        r.setdefault("probe_local_seeds", n_seeds)
+    return rows
 
 
 def test_the_sweep_actually_calls_a_broad_set_of_tools(calls):
@@ -794,7 +810,12 @@ def test_the_finer_sweep_is_exercised_and_not_merely_green(fine_absence):
     """A sweep whose every row says 'not exercised' proves nothing. This pins that real tools are reached."""
     assert not any(r["verdict"] == "no_baseline" for r in fine_absence), "the probe design had no local raw"
     exercised = [r for r in fine_absence if r.get("reads_source")]
-    assert len(exercised) >= 10, f"only {len(exercised)} tool/grain pairs read the source: {exercised}"
+    probe = fine_absence[0] if fine_absence else {}
+    assert len(exercised) >= 10, (
+        f"only {len(exercised)} tool/grain pairs read the source, probing "
+        f"{probe.get('probe_design')!r} with {probe.get('probe_local_seeds')} local seed(s). A low seed count "
+        f"means the local raw this sweep needs was reclaimed rather than the tools having regressed — restore "
+        f"that design's raw (hf.download_raw) rather than lowering this bound. Pairs: {exercised}")
     assert {r["grain"] for r in exercised} == {"run", "channel"}, "one of the two grains reached nothing"
 
 

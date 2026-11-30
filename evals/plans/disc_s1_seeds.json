@@ -1,0 +1,252 @@
+{
+ "batch": "disc_s1_seeds",
+ "sim_path": "kport5f19",
+ "parallel": 6,
+ "min_free_gb": 40,
+ "priority": 0,
+ "keep_raw": true,
+ "gates": {},
+ "approved_requests": [
+  "req_424715aa",
+  "req_f0ed9ecc",
+  "req_dfffb1e3",
+  "req_c7def441"
+ ],
+ "approved_by": "the user, 2026-11-27: \"proceed with the paid discovery runs ... where those simulations run\", then \"3 seeds locally is fine, keep going\"; then 2026-11-30: \"spend the extra seeds on the S1-SEEDS lead\"",
+ "approved_with": {
+  "seeds": [
+   3,
+   4,
+   5
+  ],
+  "extends": "evals/plans/disc_s1.json (seeds 0-2)"
+ },
+ "why": "S1's registered falsifier fits each isoacceptor's slope per seed from the 0/25/50/75% series and needs the steepest isoacceptor to be the same in >= 5 of 6 seeds, so seeds 3-5 need all four arms: the wildtype and the three doses. Cellwright named only the 50% and 75% doses (6 runs); those alone would leave the falsifier uncomputable as registered.",
+ "keep_raw_why": "per-isoacceptor charging is read from the raw TrnaCharging listener, so the runs stay local until Cellwright reads them",
+ "seeds_why": "seeds 3-5 extend seeds 0-2 to the registered 6; same designs, fit and configuration",
+ "runs": [
+  {
+   "id": "S1-1-req_424715aa-s3",
+   "design": {
+    "perturbation": "wildtype",
+    "condition": "basal",
+    "params": {},
+    "elongation_model": "kinetic"
+   },
+   "seed": 3,
+   "generations": 3,
+   "group": "S1_req_424715aa",
+   "role": "run",
+   "stage": 1
+  },
+  {
+   "id": "S1-1-req_424715aa-s4",
+   "design": {
+    "perturbation": "wildtype",
+    "condition": "basal",
+    "params": {},
+    "elongation_model": "kinetic"
+   },
+   "seed": 4,
+   "generations": 3,
+   "group": "S1_req_424715aa",
+   "role": "run",
+   "stage": 1
+  },
+  {
+   "id": "S1-1-req_424715aa-s5",
+   "design": {
+    "perturbation": "wildtype",
+    "condition": "basal",
+    "params": {},
+    "elongation_model": "kinetic"
+   },
+   "seed": 5,
+   "generations": 3,
+   "group": "S1_req_424715aa",
+   "role": "run",
+   "stage": 1
+  },
+  {
+   "id": "S1-2-req_f0ed9ecc-s3",
+   "design": {
+    "perturbation": "graded_gene_knockout",
+    "condition": "KO:leuS",
+    "params": {
+     "level": 4,
+     "target_genes": [
+      "leuS"
+     ],
+     "variant_index": 2554
+    },
+    "elongation_model": "kinetic"
+   },
+   "seed": 3,
+   "generations": 3,
+   "group": "S1_req_f0ed9ecc",
+   "role": "run",
+   "stage": 1
+  },
+  {
+   "id": "S1-2-req_f0ed9ecc-s4",
+   "design": {
+    "perturbation": "graded_gene_knockout",
+    "condition": "KO:leuS",
+    "params": {
+     "level": 4,
+     "target_genes": [
+      "leuS"
+     ],
+     "variant_index": 2554
+    },
+    "elongation_model": "kinetic"
+   },
+   "seed": 4,
+   "generations": 3,
+   "group": "S1_req_f0ed9ecc",
+   "role": "run",
+   "stage": 1
+  },
+  {
+   "id": "S1-2-req_f0ed9ecc-s5",
+   "design": {
+    "perturbation": "graded_gene_knockout",
+    "condition": "KO:leuS",
+    "params": {
+     "level": 4,
+     "target_genes": [
+      "leuS"
+     ],
+     "variant_index": 2554
+    },
+    "elongation_model": "kinetic"
+   },
+   "seed": 5,
+   "generations": 3,
+   "group": "S1_req_f0ed9ecc",
+   "role": "run",
+   "stage": 1
+  },
+  {
+   "id": "S1-3-req_dfffb1e3-s3",
+   "design": {
+    "perturbation": "graded_gene_knockout",
+    "condition": "KO:leuS",
+    "params": {
+     "level": 5,
+     "target_genes": [
+      "leuS"
+     ],
+     "variant_index": 2555
+    },
+    "elongation_model": "kinetic"
+   },
+   "seed": 3,
+   "generations": 3,
+   "group": "S1_req_dfffb1e3",
+   "role": "run",
+   "stage": 1
+  },
+  {
+   "id": "S1-3-req_dfffb1e3-s4",
+   "design": {
+    "perturbation": "graded_gene_knockout",
+    "condition": "KO:leuS",
+    "params": {
+     "level": 5,
+     "target_genes": [
+      "leuS"
+     ],
+     "variant_index": 2555
+    },
+    "elongation_model": "kinetic"
+   },
+   "seed": 4,
+   "generations": 3,
+   "group": "S1_req_dfffb1e3",
+   "role": "run",
+   "stage": 1
+  },
+  {
+   "id": "S1-3-req_dfffb1e3-s5",
+   "design": {
+    "perturbation": "graded_gene_knockout",
+    "condition": "KO:leuS",
+    "params": {
+     "level": 5,
+     "target_genes": [
+      "leuS"
+     ],
+     "variant_index": 2555
+    },
+    "elongation_model": "kinetic"
+   },
+   "seed": 5,
+   "generations": 3,
+   "group": "S1_req_dfffb1e3",
+   "role": "run",
+   "stage": 1
+  },
+  {
+   "id": "S1-4-req_c7def441-s3",
+   "design": {
+    "perturbation": "graded_gene_knockout",
+    "condition": "KO:leuS",
+    "params": {
+     "level": 6,
+     "target_genes": [
+      "leuS"
+     ],
+     "variant_index": 2556
+    },
+    "elongation_model": "kinetic"
+   },
+   "seed": 3,
+   "generations": 3,
+   "group": "S1_req_c7def441",
+   "role": "run",
+   "stage": 1
+  },
+  {
+   "id": "S1-4-req_c7def441-s4",
+   "design": {
+    "perturbation": "graded_gene_knockout",
+    "condition": "KO:leuS",
+    "params": {
+     "level": 6,
+     "target_genes": [
+      "leuS"
+     ],
+     "variant_index": 2556
+    },
+    "elongation_model": "kinetic"
+   },
+   "seed": 4,
+   "generations": 3,
+   "group": "S1_req_c7def441",
+   "role": "run",
+   "stage": 1
+  },
+  {
+   "id": "S1-4-req_c7def441-s5",
+   "design": {
+    "perturbation": "graded_gene_knockout",
+    "condition": "KO:leuS",
+    "params": {
+     "level": 6,
+     "target_genes": [
+      "leuS"
+     ],
+     "variant_index": 2556
+    },
+    "elongation_model": "kinetic"
+   },
+   "seed": 5,
+   "generations": 3,
+   "group": "S1_req_c7def441",
+   "role": "run",
+   "stage": 1
+  }
+ ],
+ "design_sha256": "dba5bd1a3328dff4baa6a0e8c65b58718c1ab37389c7675b3d09b1af6b0416cd"
+}
