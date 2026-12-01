@@ -2517,3 +2517,97 @@ load although the table on disk still lists those rows, so grouping from the raw
 units as leucine-linked and OVERSTATES the effect — which is how it was first computed here, before the
 removal was applied. Caught by the contradiction between the two tables rather than by the result looking
 wrong.
+
+## D46 (2026-12-01) — the deposit's username guard read contents and was blind to names
+
+The PRIV-1 archive scrub finished: **141 of 141** affected archives rewritten, uploaded and verified, all five
+ever-errored ones retried and verified. That count does not settle what it looks like it settles, and the
+third thing below is one I got wrong before measuring it.
+
+**The worklist was a snapshot, and the deposit had moved.** The affected list was built from a 355-archive
+listing; the live tree holds **357**. The two extra —
+`cellarium/gene_knockout_001324__tl046c62__icsuccinate/000001` and `..._tl175649__icacetate/000001` — were
+deposited *after* the survey ran, so nothing had ever examined them. A completion count cannot mention what
+its list omits: `141 of 141` measured the list, not the deposit.
+
+**And then the measurement contradicted my reason for worrying.** I argued the two were the *highest* prior in
+the deposit — seed `000001` of designs whose seed `000000` was affected, same design, same three-day window —
+and scrubbed them on that basis. Both came back clean. What is **measured** is that
+`rewrite()` scanned all 1,018 members of each, names and contents, with the fixed detector and raised
+nothing, and that `executed_scrubbed: 0` — so their `executed.json` either already held `${USER}` or was
+not in the archive at all. Their local run roots have been reclaimed, so telling those two apart would
+cost another 5 GB, and it changes nothing: the scan covers every member either way. The likely **inference**
+is that they were deposited after the D35 fix by the corrected packer, which would also explain their
+absence from a list of *affected* archives — but having just been wrong about these two I will not write
+a second guess as a fact. The scan is the evidence. Acting
+on the inference before measuring cost one unnecessary re-upload of a 2.5 GB public archive (identical
+content, 128,674 bytes larger from recompression, one needless commit in the dataset's history). The second
+was then checked with `--no-upload`, which performs the same rewrite and the same full-member scan and writes
+nothing. **The blind spot was real and the alarm was not**: a snapshot-derived worklist genuinely cannot
+speak for later arrivals, and the right response is a read-only check of them, not a write.
+
+**And the ledger's success field did not assert the property.** `verified: true` is
+`remote_size == new_size` — the upload landed intact. The username guarantee is a different mechanism:
+`rewrite()` scans every member of the new archive, name and contents, and raises before uploading. Both are
+real, and "verified" reads like it covers the one that matters.
+
+**The recurrence guard had the hole the cleanup had already found.**
+`test_a_packed_run_carries_no_username_in_any_member` asserts the name is absent from every packed member's
+CONTENTS. The scrub's own detector records closing exactly this gap — *"member NAMES are text by definition
+and are checked without the run rule — also a hole in the old check, which read contents only"* — so the test
+standing between a future run and a leaking deposit was blind in the way yesterday's fix had already
+diagnosed. A test written for the name case went red immediately: `pack_run` copies the whole run root, so a
+file named `<user>-scratch.bin` ships with its name intact. A path is the *most* visible place a name can
+sit — it shows in the dataset's file listing with nothing downloaded, which is how a
+`<user>-compact.parquet` was spotted in this very deposit.
+
+**It refuses; it does not drop.** `_tar_filter` raises on a member whose name carries the local username,
+rather than excluding it: dropping loses data silently while the manifest still calls the run complete, and
+renaming breaks every reader. The operator decides what the file is. A refusal mid-`add` leaves a partial
+`.tar.gz`, so `pack_run` deletes it before the error travels — a half-written archive is something a later
+step could upload.
+
+**The usable form of the guard is a preflight, by this file's own convention.** `deposit()` loops with no
+`try` around `deposit_one`, so a mid-pack refusal would abort an unattended multi-hour batch at run 7 of 100,
+after six uploads, naming only the first offender. `deposit()` already refuses *up front* for an unnamed
+crash — "a corpus carrying one cannot be published" — which is the same class: a defect in the thing being
+published, not a transient error to record per run. `name_leaks()` scans every member name of every selected
+root and `deposit()` raises `SystemExit` with all of them before a byte moves. The exclusion rule
+(`sim.log` and its rotations, and the `executed.json` that `pack_run` re-adds scrubbed) is factored into
+`_excluded` and shared, because a preflight that disagreed with the packer about which members ship would
+either refuse a clean batch or pass a leaking one.
+
+**Mutation: 11 wrong implementations, 10 caught, 1 proven equivalent.** Caught: no guard; the guard inert; the
+path not lower-cased; the username not lower-cased; the base name checked instead of the whole path; the
+partial archive left behind; `name_leaks` always clean; the preflight not called; the preflight warning
+instead of refusing; the exclusion rule swallowing everything. The eleventh — dropping the archive root
+member from the preflight's scan — survived, and is *equivalent* rather than untested: `_run_roots` takes
+`parents[2]` of each `**/simOut`, so a selected root always has a `simOut` descendant whose member name
+already contains the whole prefix, and the root member is therefore never the only hit. Shown by building the
+hardest case for it (a run whose design directory carries the name and whose only file is dev-only) and
+observing both the real function and the mutant refuse. Two test gaps were closed on the way: nothing had put
+the username in a *middle* path component, which a base-name check would miss and which is the realistic
+case since the archive prefix is the run's own path; and the deposit test's offender was moved to the LAST
+root by sort order, so that `uploads == []` discriminates — without a preflight the clean run ahead of it
+would already have uploaded.
+
+**What the live tree says, read anonymously as a stranger sees it.** 357 archives, 362 files, and **no
+published path carries the username**: the `<user>-compact.parquet` of the stale snapshot had already been
+renamed to `contributor-35f3aec0-compact.parquet`. One read of the real collection dissolved a false alarm and
+exposed two real gaps, which is the argument for reading it rather than the inventory.
+
+**And then the whole deposit was read from the public side, for 3.57 MB.** The 214 archives the survey called clean rested on a survey whose code no longer exists, and downloading them to check is ~500 GB. Two facts make it cheap instead. `tarfile.add` walks a directory with `sorted(os.listdir())`, so under the PRE-fix packer `executed.json` sorted ahead of `generation_*` and `sim.log` and landed among the first members — and `tarfile` mode `"r|gz"` reads members sequentially from a socket, so the connection can be closed as soon as it appears. Streaming all 357 archives to a depth of eight members cost **10 KB each, 3.57 MB in total**, and split them perfectly:
+
+- **141 of 141 affected archives**: `executed.json` at member 3, holding the `${USER}` placeholder and no username. The scrub is now **independently re-verified from the public side**, archive by archive, without reference to its own ledger.
+- **216 of 216 unaffected archives**: no `executed.json` among the first eight members — 127 from July, 4 from August, 83 from November, 2 after the snapshot.
+
+Zero hits, zero errors. The dichotomy is the useful part: since *every* pre-fix-packed archive has `executed.json` at member 3, an archive without one early **was not packed by the pre-fix packer**. Either it has none at all (July and August predate the tag being recorded at all, 2026-08-24) or it was packed after the fix, which appends the file LAST through `portable_text`. Both branches exclude the raw name. What this does *not* cover is member names and contents after member eight in those 216; that would mean decompressing each archive in full. Against that, 143 archives have now had **every** member checked — the 141 at scrub time, where a hit raises before upload, and the 2 post-snapshot ones read end to end, 1,018 members each — and 2 of those 143 are of exactly the post-fix class whose `executed.json` sits in the untested tail.
+
+**Two measurements recorded while here.** The scrub's whole drift is 5,004,823 bytes — 5.0 MB over 141
+rewrites — so the archive count (357) and the rounded figure (802.9) are unchanged and README,
+`DATASET_SIZE.json` and `CORPUS_COUNTS.json` stay correct without a re-measure; this was predicted at the
+time of the count refresh and is now measured. And `scripts/verify_dataset_size.py` sets `GB = 1024 ** 3`, so
+the published "802.9 GB" is 802.9 **GiB**; the same bytes are 862.1 GB decimal. Consistent with its own
+`total_bytes` and the method is declared, but the unit label is wrong and a reader comparing the card against
+any decimal listing sees two numbers. Not changed here — it is a public headline with two valid fixes — and
+raised as SIZE-UNIT.

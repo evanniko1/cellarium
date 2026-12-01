@@ -6,9 +6,12 @@ manifest's `executed_image_tag` column. The packer left out only `sim.log`. The 
 """
 import io
 import json
+import re
 import sys
 import tarfile
 from pathlib import Path
+
+import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
@@ -77,6 +80,68 @@ def test_a_packed_run_carries_no_username_in_any_member(tmp_path, monkeypatch):
                 assert b"alice" not in tf.extractfile(m).read(), m.name
     assert names.count("cellarium/wildtype_000000/000000/executed.json") == 1  # not packed twice
     assert io  # noqa: B018
+
+
+def test_a_packed_run_carries_no_username_in_any_member_NAME(tmp_path, monkeypatch):
+    """The test above reads member CONTENTS only. That is the same hole the PRIV-1 scrub's own detector
+    records closing -- "member NAMES are text by definition and are checked without the run rule -- also a
+    hole in the old check, which read contents only" -- so the guard against a future leak had the defect the
+    cleanup had already found. A path is the most visible place a name can sit: it shows in the repo's file
+    listing without downloading anything, which is how `<user>-compact.parquet` was spotted.
+    """
+    import hf_pack_upload
+    _as_user(monkeypatch, "Alice")   # MIXED CASE on purpose: both .lower() calls load-bearing
+    rr = tmp_path / "wildtype_000000" / "000000"
+    so = rr / "generation_000000" / "000000" / "simOut"
+    so.mkdir(parents=True)
+    (so / "data.bin").write_bytes(b"\x00\x01")
+    (rr / "executed.json").write_text(json.dumps({"image_tag": "Alice-wcm-code:latest", "missing": []}),
+                                      encoding="utf-8")
+    tarp = tmp_path / "out.tar.gz"
+
+    # Case is pinned in both directions: the username arrives lower, mixed and upper, and a path is matched
+    # case-insensitively, so dropping either `.lower()` leaves one of these three unguarded.
+    for offender in ("alice-scratch.bin", "Alice_Notes.bin", "ALICE.bin"):
+        (so / offender).write_bytes(b"\x00\x01")               # a name-only leak: the contents are clean
+        with pytest.raises(ValueError, match=re.escape(offender)):
+            hf_pack_upload.pack_run(rr, "cellarium/wildtype_000000/000000", tarp)
+        assert not tarp.exists(), f"a partial archive survived the refusal on {offender} and could be uploaded"
+        (so / offender).unlink()
+
+    # A MIDDLE path component, which is the realistic case and the one a base-name-only check misses: the
+    # archive prefix is caller-supplied, and tarfile never emits a member whose own base name is that
+    # component, so every member carries the username while no member ends with it.
+    with pytest.raises(ValueError, match="Alice-design"):
+        hf_pack_upload.pack_run(rr, "cellarium/Alice-design/000000", tarp)
+    assert not tarp.exists()
+
+    # NOT A BLANKET REFUSAL: the same run packs once the offending file is gone, so the guard is keyed to the
+    # name and not to something incidental about this fixture.
+    hf_pack_upload.pack_run(rr, "cellarium/wildtype_000000/000000", tarp)
+    with tarfile.open(tarp) as tf:
+        names = tf.getnames()
+    assert "cellarium/wildtype_000000/000000/generation_000000/000000/simOut/data.bin" in names
+    assert not [n for n in names if "alice" in n.lower()]
+
+
+def test_name_leaks_reports_a_leak_when_the_roots_are_absolute_and_out_is_relative(tmp_path, monkeypatch):
+    """`main()` derives `rel` with `Path(out).resolve()` when a root is absolute, because that mix happens.
+    `name_leaks` must do the same: `relative_to` would raise on the mismatch, and a preflight that throws
+    where it should report is a preflight that gets caught and ignored.
+    """
+    import hf_pack_upload
+    _as_user(monkeypatch, "Alice")
+    rr = tmp_path / "runs" / "cellarium" / "wildtype_000000" / "000000"
+    so = rr / "generation_000000" / "000000" / "simOut"
+    so.mkdir(parents=True)
+    (so / "alice-scratch.bin").write_bytes(b"\x00")
+    monkeypatch.chdir(tmp_path)
+
+    absolute = hf_pack_upload.name_leaks([rr.resolve()], "runs")           # absolute root, relative out
+    relative = hf_pack_upload.name_leaks([Path("runs/cellarium/wildtype_000000/000000")], "runs")
+    assert absolute and relative, "the preflight found no leak in a tree that plainly has one"
+    assert absolute == relative, f"the two spellings of the same tree disagree: {absolute} vs {relative}"
+    assert all(h.startswith("cellarium/wildtype_000000/000000") for h in absolute), absolute
 
 
 def test_no_tracked_manifest_shard_carries_this_machines_identity():

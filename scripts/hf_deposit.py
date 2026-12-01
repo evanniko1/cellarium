@@ -76,6 +76,11 @@ def deposit(*, out: str, sim_path: str, repo: str, upload_api, anon_api, ledger:
     roots = run_roots(out, sim_path, prefixes)
     if limit:
         roots = roots[:limit]
+    leaks = _pack.name_leaks(roots, out)
+    if leaks:
+        raise SystemExit(f"REFUSING: {len(leaks)} path(s) in {sim_path!r} carry the local username and would be "
+                         f"published as readable text (PRIV-1). Rename or remove them, then deposit again: "
+                         + ", ".join(leaks[:5]) + (f", ... ({len(leaks) - 5} more)" if len(leaks) > 5 else ""))
     rows = []
     ledger.parent.mkdir(parents=True, exist_ok=True)
     for rr in roots:

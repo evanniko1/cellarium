@@ -125,6 +125,49 @@ def test_an_unnamed_crash_refuses_the_whole_deposit(tmp_path):
     assert hub.uploads == [] and root.exists()
 
 
+def test_a_username_in_a_path_refuses_the_whole_deposit_before_any_upload(tmp_path, monkeypatch):
+    """PRIV-1. `_tar_filter` alone would also stop this, but mid-pack: an unattended batch would die at run 7
+    of 100 having already uploaded six, and would name only the first offender. So the check runs once up
+    front, like the unnamed-crash refusal above, and names every offending path before a byte moves.
+
+    The mixed-case username is deliberate - it is how Windows writes one - and it is matched against a
+    lower-case filename, so a case-sensitive comparison fails this test.
+    """
+    monkeypatch.setenv("USER", "Alice")
+    monkeypatch.setenv("USERNAME", "Alice")
+    clean = _run(tmp_path)
+    root = _run(tmp_path, design="wildtype_000000")
+    # The offender sits in the LAST root by sort order, which is what makes `uploads == []` discriminating:
+    # without a preflight the clean run ahead of it would already have been uploaded before the pack refused.
+    leak = root / "generation_000000" / "000000" / "simOut" / "alice-scratch.bin"
+    leak.write_bytes(b"\x00")
+    hub = FakeHub()
+    with pytest.raises(SystemExit, match="alice-scratch"):
+        _deposit(tmp_path, hub, reclaim=True)
+    assert hub.uploads == [], "the batch uploaded something before the preflight refused"
+    assert root.exists() and clean.exists(), "a refused batch reclaimed a run"
+
+    # NOT A BLANKET REFUSAL: with the one offending file gone, both runs deposit.
+    leak.unlink()
+    rows, _ = _deposit(tmp_path, hub, reclaim=True)
+    assert len(rows) == 2 and len(hub.uploads) == 2
+
+
+def test_a_username_in_the_design_directory_refuses_the_deposit(tmp_path, monkeypatch):
+    """The leak need not be a file: the archive prefix is the run's own path, so a design directory named
+    after the user puts the name on every member. Four members carry it here - the root and three
+    directories - which is also why dropping the root member from the scan changes no outcome: a selected
+    root always has a simOut descendant that already carries the prefix.
+    """
+    monkeypatch.setenv("USER", "Alice")
+    monkeypatch.setenv("USERNAME", "Alice")
+    root = _run(tmp_path, design="Alice-design")
+    hub = FakeHub()
+    with pytest.raises(SystemExit, match="Alice-design"):
+        _deposit(tmp_path, hub, reclaim=True)
+    assert hub.uploads == [] and root.exists()
+
+
 def test_the_selection_takes_design_prefixes_and_leaves_the_rest(tmp_path):
     _run(tmp_path, design="gene_knockout_000001")
     kept = _run(tmp_path, design="wildtype_000000")

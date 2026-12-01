@@ -37,15 +37,68 @@ def _run_roots(out: str, sim_path: str = "cellarium") -> list[Path]:
     return sorted({so.parents[2] for so in base.glob("**/simOut")}) if base.exists() else []
 
 
-def _tar_filter(ti: tarfile.TarInfo) -> tarfile.TarInfo | None:
-    """FAIL-1b: the run log (`sim.log` and its rotations) is development material — it carries host paths and
-    container settings — and does not ship as is. This archive packs the WHOLE run root, so without this
-    filter the log would travel with the next upload."""
+def _name_carries_local_user(name: str) -> str:
+    """The local username sitting in a member PATH, or "" (PRIV-1).
+
+    The D35 guard reads member CONTENTS, which is blind to a name: a path shows in the dataset's file listing
+    with nothing downloaded, which is exactly how a `<user>-compact.parquet` was spotted in the deposit. The
+    packer copies the whole run root, so any file a tool happened to name after the user would travel with its
+    name intact.
+    """
+    from cellarium import provenance
+    user = (provenance._local_user() or "").lower()
+    return name if len(user) >= 2 and user in name.replace("\\", "/").lower() else ""
+
+
+def _excluded(name: str) -> bool:
+    """Members the archive never carries, so neither the packer nor the preflight below judges their names.
+
+    FAIL-1b: the run log (`sim.log` and its rotations) is development material — it carries host paths and
+    container settings — and does not ship as is. This archive packs the WHOLE run root, so without this the
+    log would travel with the next upload. D35: executed.json is re-added by `pack_run`, scrubbed of the
+    local username, so the original is left out here.
+
+    Factored out so `name_leaks` applies the SAME rule as `_tar_filter`: a preflight that disagreed with the
+    packer about which members ship would either refuse a clean batch or pass a leaking one.
+    """
     from cellarium.failures import is_dev_only
-    if is_dev_only(ti.name):
+    base = name.replace("\\", "/").rsplit("/", 1)[-1]
+    return is_dev_only(name) or base == "executed.json"
+
+
+def name_leaks(roots, out: str) -> list[str]:
+    """Every member name in these run roots that would carry the local username into the deposit (PRIV-1).
+
+    Checked ONCE before a batch uploads anything, the way `unnamed_failures` is: a username in a path is a
+    defect in the thing being published, not a transient error to record per run. `_tar_filter` raises
+    mid-pack, which is correct but would abort an unattended multi-hour batch at run 7 of 100 and name only
+    the first offender; this names them all before a byte moves.
+    """
+    hits = []
+    for rr in roots:
+        rr = Path(rr)
+        # Match how main() derives `rel`: a root may be absolute while `out` is relative, and
+        # `relative_to` would raise rather than report a leak.
+        out_p = Path(out).resolve() if rr.is_absolute() else Path(out)
+        rel = rr.relative_to(out_p).as_posix()
+        for p in [rr, *sorted(rr.rglob("*"))]:
+            member = rel if p == rr else f"{rel}/{p.relative_to(rr).as_posix()}"
+            if not _excluded(member) and _name_carries_local_user(member):
+                hits.append(member)
+    return hits
+
+
+def _tar_filter(ti: tarfile.TarInfo) -> tarfile.TarInfo | None:
+    """Drop what never ships, then refuse a member whose NAME carries the local username."""
+    if _excluded(ti.name):
         return None
-    # D35: executed.json is added by pack_run below, scrubbed of the local username, so it is left out here
-    return None if ti.name.replace("\\", "/").rsplit("/", 1)[-1] == "executed.json" else ti
+    offending = _name_carries_local_user(ti.name)
+    if offending:
+        # REFUSE rather than drop it: dropping loses data silently while the manifest still claims the run is
+        # complete, and renaming breaks every reader. The operator decides what the file is.
+        raise ValueError(f"member name carries the local username, so this run cannot be deposited: "
+                         f"{offending!r}. Rename or remove it, then pack again.")
+    return ti
 
 
 def _portable_executed(path: Path) -> bytes:
@@ -56,15 +109,23 @@ def _portable_executed(path: Path) -> bytes:
 
 
 def pack_run(rr: Path, rel: str, tarp: Path) -> None:
-    """One run root -> one .tar.gz, with development-only files left out and provenance scrubbed (D35)."""
+    """One run root -> one .tar.gz, with development-only files left out and provenance scrubbed (D35).
+
+    A refusal from `_tar_filter` leaves a partial archive behind, so it is deleted before the error travels:
+    a half-written .tar.gz on disk is something a later step could pick up and upload.
+    """
     import io
-    with tarfile.open(tarp, "w:gz") as tf:
-        tf.add(str(rr), arcname=rel, filter=_tar_filter)
-        for p in sorted(Path(rr).rglob("executed.json")):
-            data = _portable_executed(p)
-            ti = tarfile.TarInfo(name=f"{rel}/{p.relative_to(rr).as_posix()}")
-            ti.size, ti.mtime, ti.mode = len(data), int(p.stat().st_mtime), 0o644
-            tf.addfile(ti, io.BytesIO(data))
+    try:
+        with tarfile.open(tarp, "w:gz") as tf:
+            tf.add(str(rr), arcname=rel, filter=_tar_filter)
+            for p in sorted(Path(rr).rglob("executed.json")):
+                data = _portable_executed(p)
+                ti = tarfile.TarInfo(name=f"{rel}/{p.relative_to(rr).as_posix()}")
+                ti.size, ti.mtime, ti.mode = len(data), int(p.stat().st_mtime), 0o644
+                tf.addfile(ti, io.BytesIO(data))
+    except BaseException:
+        Path(tarp).unlink(missing_ok=True)
+        raise
 
 
 def unnamed_failures(sim_path: str) -> list[dict]:
@@ -125,6 +186,18 @@ def main() -> int:
                   file=sys.stderr)
             for b in sorted({b["key"] for b in bad}):
                 print(f"  {b}", file=sys.stderr)
+            return 1
+        # PRIV-1: the same refusal `hf_deposit.deposit()` makes, for this uploader too. `_tar_filter` would
+        # stop the pack anyway, but only after this loop had already uploaded the runs ahead of the offender.
+        leaks = name_leaks(roots, args.out)
+        if leaks:
+            print(f"REFUSING: {len(leaks)} path(s) in '{args.sim_path}' carry the local username and would be "
+                  f"published as readable text (PRIV-1). Rename or remove them, then pack again:",
+                  file=sys.stderr)
+            for lk in leaks[:20]:
+                print(f"  {lk}", file=sys.stderr)
+            if len(leaks) > 20:
+                print(f"  ... ({len(leaks) - 20} more)", file=sys.stderr)
             return 1
     print(f"Logged in as {me.get('name')!r}; {len(roots)} run(s) -> dataset {args.repo}")
     api = HfApi()
