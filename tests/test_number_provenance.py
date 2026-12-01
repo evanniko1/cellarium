@@ -136,8 +136,16 @@ def test_the_corpus_counts_artifact_still_matches_the_shipped_manifest():
 # this repository cites, and a test that searched README.md for "369" would pass on that and call it
 # provenance. Each entry is one sentence somebody wrote, checked against one number somebody measured.
 DOCUMENT_CLAIMS = [
-    ("README.md", "270.0 GB across 131 run", ("published_deposit", "total_gb"), 270.0),
-    ("README.md", "270.0 GB across 131 run", ("published_deposit", "n_runs"), 131),
+    # Re-anchored 2026-12-01: the deposit was re-measured (357 archives / 802.9 GB, from the 2026-10-29
+    # figure of 131 / 270.0 that both tracked documents had gone on quoting for a month), and this test is
+    # what caught the half-done fix -- README and `DATASET_SIZE.json` were updated while
+    # `CORPUS_COUNTS.json`'s own `published_deposit` block still held the old numbers, which is the two-numbers
+    # failure both artefacts exist to prevent. That block is now COPIED from `DATASET_SIZE.json` rather than
+    # re-measured, because two measurements taken 74 minutes apart during the archive rewrite differed by
+    # 850,418 bytes.
+    ("README.md", "802.9 GB across 357 run", ("published_deposit", "total_gb"), 802.9),
+    ("README.md", "802.9 GB across 357 run", ("published_deposit", "n_runs"), 357),
+    ("README.md", "spanning 122 designs", ("published_deposit", "n_designs"), 122),
     ("docs/DATASHEET.md", "369 indexed rows", ("index", "manifest_rows"), 369),
 ]
 

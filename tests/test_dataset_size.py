@@ -102,10 +102,26 @@ def test_no_stale_size_claims_survive_anywhere(measured):
     any number near the word GB, because a general rule would fire on the local corpus total (361 GB) and on
     Docker's disk budget, which are different quantities that are allowed to differ.
     """
-    banned = ("198 GB", "96 run archives")
+    banned = ("198 GB", "96 run archives",
+              # 2026-12-01: the 2026-10-29 measurement, which both tracked documents went on quoting for a
+              # month while the deposit grew to 357 archives / 802.9 GB. The pair above was banned after the
+              # same thing happened; a ban list that is not extended when it recurs records one incident
+              # instead of enforcing a rule. An explicitly historical mention outside CITING_DOCS (the
+              # BACKLOG row for NMI-4) is untouched, which is why this is scoped to the citing documents.
+              "270.0 GB", "131 run archives")
     for doc in CITING_DOCS:
         if not doc.exists():
             continue
         text = re.sub(r"\s+", " ", doc.read_text(encoding="utf-8"))
-        hits = [b for b in banned if b in text]
+        # The UPLOAD_LEDGER paragraph names the superseded figure in order to say it IS superseded. A ban that
+        # forbade naming the old number would forbid recording the correction, so an occurrence is allowed
+        # when ITS OWN SENTENCE marks it as past; a bare restatement anywhere is still a violation. Checked
+        # per sentence rather than per document, so one disclaimer cannot license a later bare restatement.
+        marked = ("previous", "superseded", "stale", "was ", "no longer", "had been")
+        hits = []
+        for b in banned:
+            for sentence in re.split(r"(?<=[.!?])\s+", text):
+                if b in sentence and not any(m in sentence.lower() for m in marked):
+                    hits.append(b)
+                    break
         assert not hits, f"{doc.relative_to(ROOT)} still carries the superseded claim(s) {hits}"

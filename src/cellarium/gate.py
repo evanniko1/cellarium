@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import asdict, dataclass, field
 from typing import Any, Callable
 
@@ -129,6 +130,11 @@ DEPENDENCY_REQUIRES: dict[str, tuple[str, ...]] = {
     # COMB-REG (2026-11-27, D18): several activators at one promoter add inside one multiplier, so each one's effect
     # is diluted by the others'. Answered, with the caveat; never refused.
     "combined_activation": ("combined_activation_at_a_promoter",),
+    # GATE-S1-CHG (2026-12-01, D45): a charging shortfall produced by a LESION in the charging machinery rather
+    # than by the medium. It rides on the model charging that amino acid at all -- which holds in steady_state
+    # and kinetic, and fails in coarse_kinetic, where charged fraction is identically zero. The rule that
+    # substitutes this for a medium condition, and the label it carries, are below under GATE-S1-CHG.
+    "charging_capacity_limitation": ("per_amino_acid_trna_charging",),
 }
 
 
@@ -300,6 +306,153 @@ def readout_capabilities(r: Readout) -> tuple[str, ...]:
     return _keys_for(r.observable, r.granularity, tuple(r.regulatory_dependencies))
 
 
+# ---------------------------------------------------------------------------------------------------------
+# GATE-S1-CHG (D45): a lesion in the charging machinery is not starvation of the medium
+# ---------------------------------------------------------------------------------------------------------
+#
+# S1 asks which leucine isoacceptors lose charging first when LeuRS is partly depleted, and says in its own
+# text "of synthetase limitation by graded knockdown, not amino-acid starvation". Only the kinetic model
+# charges isoacceptors separately. Rerunning the turn drew a refusal twice, on TWO DIFFERENT keys: read as
+# starvation it required `ppgpp_stringent_response`, read as a medium containing amino acids it required
+# `amino_acid_uptake_from_the_medium`, and both are steady_state only. So whichever way the parser read the
+# MEDIUM, the turn was refused in the one mode that computes the quantity it asked for. A pincer, not a
+# single mislabel -- which is why this rule is keyed to the INTERVENTION and not to either medium word.
+#
+# WHAT IT DOES NOT DO. It does not admit ppGpp under kinetic. `ppgpp_stringent_response` warns in its own
+# record that "we knocked out the synthetase and ppGpp did not rise" is guaranteed by construction there, so
+# a ppGpp readout in this turn is still refused and `tests/test_gate_charging_lesion.py` holds that line.
+# What changes is that a medium condition no longer imports ppGpp into a readout that does not read ppGpp.
+#
+# WHY THE LABEL IS PART OF THE RULE. ppGpp is held at a constant under kinetic, so the feedback RelA would
+# exert on charging is absent. A charging result from those runs is the NO-FEEDBACK LIMIT: informative -- it
+# is the control arm of the Council's own Rival B, that the stringent response equalises charging loss across
+# isoacceptors and masks any intrinsic unevenness -- but not the intact cell's ranking. Admitting the readout
+# unlabelled would trade an over-refusal for a quiet overclaim, so the label is emitted by the gate.
+#
+# WHAT EVIDENCE THIS RULE HAS, stated here because the honest answer is "not the held-out set". Held-out set
+# v1's 303 records carry no `intervention` field, which is the only field this rule reads, so v1 cannot move
+# and equally cannot support it; v2 is authored but NOT frozen (no second reviewer), so it cannot score it
+# either. The evidence is the two live S1 reruns and the registry facts cited above. GATE-8b-C stays unwired:
+# that table is about what a CONDITION implies and says nothing about an intervention.
+
+# Derived from the model's own `trna_charging_reactions.tsv` -- the 21 catalysts of the 86 charging reactions,
+# which is what `transcription.synthetase_names` is built from. `tests/test_gate_charging_lesion.py`
+# re-derives this from the vendored table so a data change fails rather than silently narrowing the rule.
+_CATALYST_GENE_OVERRIDES = {"GLURS": "gltX"}   # glutamyl-tRNA synthetase's gene is gltX, not "glurS"
+
+
+def _gene_symbol_for_catalyst(catalyst: str) -> str:
+    """`LEUS-MONOMER` -> `leuS`. The complex id's stem is the gene symbol in upper case."""
+    stem = str(catalyst).split("-", 1)[0].upper()
+    if stem in _CATALYST_GENE_OVERRIDES:
+        return _CATALYST_GENE_OVERRIDES[stem]
+    return (stem[:-1].lower() + stem[-1]) if len(stem) > 1 else stem.lower()
+
+
+# Second subunits of two catalysts: GLYS-CPLX is glyQ/glyS and PHES-CPLX is pheS/pheT. Knocking down either
+# subunit is a lesion in the same enzyme, and neither name is derivable from the complex id.
+CHARGING_MACHINERY_EXTRA_SUBUNITS: tuple[str, ...] = ("glyQ", "pheT")
+
+CHARGING_MACHINERY_GENES: frozenset[str] = frozenset(
+    {"alaS", "argS", "asnS", "aspS", "cysS", "glnS", "gltX", "glyS", "hisS", "ileS", "leuS", "lysS", "lysU",
+     "metG", "pheS", "proS", "serS", "thrS", "trpS", "tyrS", "valS"} | set(CHARGING_MACHINERY_EXTRA_SUBUNITS))
+
+CHARGING_LESION_DEPENDENCY = "charging_capacity_limitation"
+
+# The two the rule replaces, and nothing else: both are properties of the MEDIUM, and both are what refused
+# S1 under kinetic.
+MEDIUM_CONDITION_DEPENDENCIES: tuple[str, ...] = ("amino_acid_starvation", "amino_acid_supply")
+
+# `synthetase` ALONE is deliberately absent. relA is a (p)ppGpp synthetase, and S1's own design list knocks it
+# out to test whether the stringent response equalises charging loss -- a turn that READS ppGpp, so a rule
+# firing on the bare word would admit exactly the question it must refuse. Every phrase here is
+# tRNA-qualified.
+_CHARGING_PHRASES: tuple[str, ...] = ("aminoacyl", "aars", "trna synthetase", "trna-synthetase",
+                                      "aminoacyl-trna", "trna ligase", "charging enzyme")
+
+# The enzymes' PROTEIN names: the three-letter amino-acid code plus `RS` (LeuRS, ArgRS), which is how the
+# Council writes them and is neither a gene symbol nor an `aminoacyl` phrase -- a turn saying only "LeuRS
+# depletion" named the same lesion and was missed. Anchored on both sides so `RelA` cannot match.
+_AA3 = ("Ala", "Arg", "Asn", "Asp", "Cys", "Gln", "Glu", "Gly", "His", "Ile", "Leu", "Lys",
+        "Met", "Phe", "Pro", "Ser", "Thr", "Trp", "Tyr", "Val")
+_AARS_PROTEIN_RE = re.compile(rf"\b(?:{'|'.join(_AA3)})RS\b")
+
+_LESION_PHRASES: tuple[str, ...] = ("knockdown", "knock-down", "knocked down", "knockout", "knock-out",
+                                    "knocked out", "deplet", "graded", "underexpress", "under-express",
+                                    "lower expression", "reduced expression", "limitation", "limited",
+                                    "expr:", "suppress")
+
+
+def charging_machinery_lesion(req: Requirement) -> str:
+    """The evidence that this turn's INTERVENTION is a lesion in the charging machinery, or `""`.
+
+    Read from `intervention` and `entity` only -- never from `raw_question`. That is the same line D39 drew:
+    the gate judges what a turn asks to be done, not every mechanism its prose names, so a turn that mentions
+    a synthetase knockdown as out of scope keeps its dependency.
+
+    A gene symbol is matched on word boundaries and in its canonical casing, so `argS` does not match inside
+    `margSomething` and a lower-case `args` is not read as a gene.
+    """
+    text = f"{req.intervention} {req.entity}".strip()
+    if not text:
+        return ""
+    low = text.lower()
+    lesion = next((p for p in _LESION_PHRASES if p in low), "")
+    if not lesion:
+        return ""
+    for g in sorted(CHARGING_MACHINERY_GENES):
+        if re.search(rf"\b{re.escape(g)}\b", text):
+            return f"{lesion!r} of {g}, a tRNA charging catalyst"
+    protein = _AARS_PROTEIN_RE.search(text)
+    if protein:
+        return f"{lesion!r} of {protein.group(0)}, an aminoacyl-tRNA synthetase"
+    phrase = next((p for p in _CHARGING_PHRASES if p in low), "")
+    if phrase:
+        return f"{lesion!r} of the charging machinery ({phrase!r})"
+    return ""
+
+
+def _apply_charging_lesion_rule(req: Requirement, mode: str) -> tuple[Requirement, list[str]]:
+    """Substitute `charging_capacity_limitation` for the medium conditions, on the requirement and on every
+    readout, and return the notes that record the substitution and label the result."""
+    evidence = charging_machinery_lesion(req)
+    if not evidence:
+        return req, []
+    replaced: list[str] = []
+
+    def fix(deps: tuple[str, ...]) -> tuple[str, ...]:
+        out: list[str] = []
+        for dep in deps:
+            if dep in MEDIUM_CONDITION_DEPENDENCIES:
+                if dep not in replaced:
+                    replaced.append(dep)
+                if CHARGING_LESION_DEPENDENCY not in out:
+                    out.append(CHARGING_LESION_DEPENDENCY)
+            elif dep not in out:
+                out.append(dep)
+        return tuple(out)
+
+    readouts = tuple(Readout(r.quantity, r.observable, r.granularity, fix(r.regulatory_dependencies))
+                     for r in req.readouts)
+    deps = fix(req.regulatory_dependencies)
+    if not replaced:
+        return req, []
+
+    notes = [f"GATE-S1-CHG: this turn's intervention is a lesion in the charging machinery ({evidence}), so "
+             f"the medium condition(s) {replaced} are not what produces the charging shortfall — the cell has "
+             f"the amino acid and cannot load it. They are replaced by {CHARGING_LESION_DEPENDENCY}, which "
+             f"requires only that the model charges that amino acid. Recorded because the gate has overridden "
+             f"the parser's reading of the condition."]
+    if representable("ppgpp_stringent_response", mode) is False:
+        notes.append(
+            f"no-feedback limit: ppGpp is held constant under {mode}, so the stringent-response feedback that "
+            "RelA would exert on charging is absent by construction. These numbers are the no-feedback limit "
+            "— the control arm of the rival that the stringent response equalises charging loss across "
+            "isoacceptors — and must not be reported as the intact cell's response.")
+    return Requirement(req.entity, req.intervention, req.observable, req.granularity, deps,
+                       req.evidence_coverage, req.raw_question, req.parser, readouts), notes
+
+
 def required_capabilities(req: Requirement) -> tuple[str, ...]:
     """Which registry keys this requirement needs. Order is stable so a decision is reproducible.
 
@@ -386,7 +539,7 @@ def _union_within_class(readouts: tuple[Readout, ...]) -> tuple[tuple[Readout, .
         f"all of them ({detail}). Conservative by construction — it can only add requirements.")
 
 
-def _decide_readouts(req: Requirement, mode: str) -> Decision:
+def _decide_readouts(req: Requirement, mode: str, extra_notes: list[str] | None = None) -> Decision:
     """D39: decide each REQUESTED quantity, then combine. The same lookup, applied where it belongs.
 
     THE COMBINATION RULE, which is the whole of the judgement:
@@ -405,6 +558,7 @@ def _decide_readouts(req: Requirement, mode: str) -> Decision:
     attached to a readout IS required, which is what keeps this from being a bypass.
     """
     d = Decision(verdict="answer", mode=mode, requirement=req)
+    d.notes.extend(extra_notes or [])
     admitted: list[dict] = []
     refused: list[dict] = []
     adm_keys: list[str] = []
@@ -480,8 +634,11 @@ def _decide_readouts(req: Requirement, mode: str) -> Decision:
 
     if refused and not admitted:
         d.verdict = "refuse"
-        d.required_capabilities = tuple(adm_keys) or tuple(
-            k for r in refused for k in r["required_capabilities"])
+        # dict.fromkeys, not a set: the order is part of a reproducible decision. Without the dedup this
+        # repeated a key once per refused readout that needed it -- invisible while readouts rarely shared a
+        # key, and seven entries for four readouts once GATE-S1-CHG gave them all a common dependency.
+        d.required_capabilities = tuple(adm_keys) or tuple(dict.fromkeys(
+            k for r in refused for k in r["required_capabilities"]))
         d.reason = "\n\n".join(dict.fromkeys(reasons))
         every = tuple(dict.fromkeys(k for r in req.readouts for k in readout_capabilities(r)))
         common = _modes_representing_all(every)
@@ -537,10 +694,14 @@ def decide(req: Requirement, mode: str | None = None) -> Decision:
     """Requirement -> answer / refuse / propose. No model is consulted here, by design."""
     req = req.normalised()
     mode = mode or C.DEFAULT_MODE
+    # GATE-S1-CHG, applied BEFORE the branch so the two paths cannot drift: S1 was parsed with readouts on one
+    # turn and without them on another, and a correction present in only one of them would be a coin flip.
+    req, corrections = _apply_charging_lesion_rule(req, mode)
     if req.readouts:
-        return _decide_readouts(req, mode)
+        return _decide_readouts(req, mode, corrections)
     keys = required_capabilities(req)
     d = Decision(verdict="answer", mode=mode, requirement=req, required_capabilities=keys)
+    d.notes.extend(corrections)
 
     if not keys:
         d.notes.append(
@@ -638,6 +799,17 @@ _PARSE_TOOL = {
                                                        "question in which phosphate is absent from, removed "
                                                        "from or limiting in the medium, or about the PhoB / Pho "
                                                        "regulon response to it, depends on phosphate_depletion; "
+                                                       "a question whose charging shortfall is caused by a "
+                                                       "LESION IN THE CHARGING MACHINERY — a knockdown, "
+                                                       "knockout or depletion of an aminoacyl-tRNA synthetase "
+                                                       "(leuS/LeuRS, argS/ArgRS, ...) — depends on "
+                                                       "charging_capacity_limitation and NOT on "
+                                                       "amino_acid_starvation or amino_acid_supply: the medium "
+                                                       "still supplies the amino acid and the cell cannot load "
+                                                       "it, so the medium is background rather than the cause. "
+                                                       "relA and spoT are (p)ppGpp synthetases, not charging "
+                                                       "catalysts, and a question about either depends on "
+                                                       "stringent_response; "
                                                        "any question in which glucose or every carbon source "
                                                        "is absent from or removed from the medium depends on "
                                                        "carbon_source_removal; any question about an inducer "

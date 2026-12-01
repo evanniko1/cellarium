@@ -2437,3 +2437,83 @@ mutated back in. It is now an AST walk over every call node, which no escaping l
 and both guards fail under the mutation. A scan for stray control bytes across the tree found one more, in an
 `extraction.py` comment, from the same hazard. Three instruments today were born unable to fail — the archive
 scrub's name check, this one, and the first version of the gate's narrowing rule.
+
+## D45 (2026-12-01) — a lesion in the charging machinery is not starvation of the medium
+
+S1 asks which of an amino acid's isoacceptors lose charging first when its synthetase is partly depleted, and
+says in its own text that this is "synthetase limitation by graded knockdown, not amino-acid starvation". Only
+`kinetic` charges isoacceptors separately. The turn was refused there twice, on two DIFFERENT keys: read as
+starvation it required `ppgpp_stringent_response`, read as a medium containing amino acids it required
+`amino_acid_uptake_from_the_medium`, and both are `steady_state` only. Both are properties of the MEDIUM, so
+whichever way the parser read the medium a question about charging was refused in the one mode that computes
+it. A pincer, not a single mislabel — which is why the rule is keyed to the INTERVENTION.
+
+`charging_machinery_lesion` reads the requirement's `intervention` and `entity` (never `raw_question`, which
+is the line D39 drew) for the 21 charging catalysts of the model's own `trna_charging_reactions.tsv`, their
+protein names (LeuRS/ArgRS), and tRNA-qualified phrases. When one is present the medium conditions are
+replaced by `charging_capacity_limitation`, which requires `per_amino_acid_trna_charging` alone.
+
+**It is not a blanket relaxation, and the discriminating case is where it still refuses.**
+`per_amino_acid_trna_charging` holds in steady_state and kinetic and is ABSENT from coarse_kinetic, whose
+charging model returns 86 exact zeros — so a synthetase knockdown read there is still refused, which is the
+one reading that would have fabricated total de-acylation. It also does not admit ppGpp under kinetic: the
+registry's own record warns that "we knocked out the synthetase and ppGpp did not rise" is guaranteed by
+construction there. S1's four readouts now resolve as three admitted and one refused, with
+`ppgpp_stringent_response` kept out of the admission so `effect.verify` marks a tool that reads it anyway.
+
+**The label is part of the rule.** ppGpp is held constant under kinetic, so the feedback RelA would exert on
+charging is absent and the admitted numbers are the NO-FEEDBACK LIMIT — the control arm of the Council's own
+Rival B, not the intact cell's ranking. Admitting the readout unlabelled would have traded an over-refusal for
+a quiet overclaim. The note is asserted by test and is NOT emitted in steady_state, where the caveat would be
+false.
+
+**What evidence it has, which is not the held-out set.** v1's 303 scored records carry no `intervention`
+field, the only field the rule reads, so all 303 verdicts replay unchanged — and that same property is why v1
+offers no evidence FOR it. A test asserts both the replay and the absence of the field, so a record that later
+acquires one rewrites the pin instead of passing quietly. v2 is authored and keyed but not frozen (it needs a
+reviewer other than its author). The evidence is the registry facts above plus five live parses of S1:
+`answer` 5/5 with `charging_capacity_limitation` extracted directly, against 4/5 before the change. A measured
+distribution on one question, not a benchmark result; section 11's headline numbers are unchanged because
+nothing they are computed from moved. GATE-8b-C stays unwired — it concerns what a CONDITION implies.
+
+`relA` and `spoT` are excluded by construction: they are (p)ppGpp synthetases, not charging catalysts, and
+S1's own design list knocks `relA` out to test Rival B — a turn that reads ppGpp and must stay refused. A rule
+firing on the bare word "synthetase" would have admitted exactly that question, so no such phrase is in the
+table.
+
+**Mutation, because three instruments were born unable to fail the day before.** Ten plausible wrong
+implementations were applied one at a time; the first sweep caught 8 and TWO SURVIVED, both gaps in the tests
+rather than the rule: deleting the medium dependency instead of substituting it passed everything (every other
+case read an observable that required charging anyway, so the substituted dependency was never load-bearing),
+and dropping the requirement for a lesion word passed too (no case named a charging gene WITHOUT a lesion,
+which is the commonest parse of a genuine starvation question). Chasing the second surfaced a real detection
+gap: the Council writes the protein form "LeuRS depletion", which the gene list did not match. With three
+tests added all ten mutations are caught.
+
+Also fixed here, pre-existing and surfaced by this rule: `_decide_readouts`'s refuse path listed a required
+capability once per refused readout that needed it, so S1's four readouts under coarse_kinetic reported seven
+capabilities for three distinct ones. Deduplicated order-preservingly.
+
+**C1 started on the strength of it.** The rule unblocks a question never asked of these runs: wcEcoli carries a
+second feedback from charging to expression that is not ppGpp — charged tRNA sets a termination probability for
+17 transcription units — switched on in every run ever made here with no result reading it. Read from 73
+(seed, generation) cells already on disk, no new simulation: the layer is live (probability 0.65–0.69, nonzero on
+99.96% of steps, a median of 10 of 17 units firing), termination falls as charging falls (per-seed slope +0.038, t = +3.15, n = 6, against
+the charged fraction's t = +4.40), and the response is leucine-specific — −0.0628 for the 7 tRNA-Leu-linked
+units against +0.0003 for the other 10, with `leuLABCD` itself the largest responder at 0.706 → 0.569.
+
+Its limits are recorded with it (Platform Map Appendix N): the dose response is NOT monotone (0.75 sits above
+wild type, so "scales with the shortfall" is not established by four points); the tryptophan units also fall
+with no Trp shortfall imposed, so specificity is good and not clean; the charged figure averages all 86
+columns, whose minimum is 0.0000 at every dose including wild type, so the leucine-specific per-isoacceptor
+read is the next pass; and no capability record declares attenuation, so the gate admits it under the
+ignorance rule — correct as a default, and not a statement that the mechanism is represented.
+
+**And a calibration override found while checking it.** `transcriptional_attenuation_removed.tsv` strikes
+`tRNA-Leu → ilvA` and `tRNA-Leu → ilvE`, both noted "Removed for more stable growth with amino acid supply" —
+a calibration decision overriding a documented mechanism, which C1's spec predicted would be there. The
+measured leucine response is therefore a lower bound. `knowledge_base_raw.REMOVED_DATA` applies the removal at
+load although the table on disk still lists those rows, so grouping from the raw table counts three `ilv`
+units as leucine-linked and OVERSTATES the effect — which is how it was first computed here, before the
+removal was applied. Caught by the contradiction between the two tables rather than by the result looking
+wrong.

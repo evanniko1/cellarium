@@ -18,7 +18,7 @@ corpora without reconciling the unit produces a number with no meaning, so every
 THE THREE TIERS, AND WHY A CORPUS IS NOT DOWNLOADED TO BE USED. Both corpora registered here publish the
 same shape: an index of a few megabytes, and bulk measured in terabytes. well4cell's index is 7.51 MB
 against 1.4 TB of part files (measured 2026-11-14 via the HF paths-info API); Cellarium's is 7,847,841
-bytes against a 270.0 GB deposit. So "plug in a corpus" means fetch the METADATA tier and register it —
+bytes against an 802.9 GB deposit (re-measured 2026-12-01; 270.0 GB was the 2026-10-29 listing). So "plug in a corpus" means fetch the METADATA tier and register it —
 after which the whole corpus is queryable — and pull bulk only for a named selection, behind the same
 confirmation gate `hf.download_raw` already applies. A corpus is usable the moment its index is local.
 
@@ -55,7 +55,7 @@ CACHE_ROOT = Path(os.environ.get("CELLARIUM_CORPUS_CACHE", "data/corpora"))
 
 KINDS = ("local", "hf")
 # BINARY, because `scripts/reconcile_corpus_counts.py:41` defines `GB = 1024 ** 3` and every published
-# corpus size — the 270.0 GB deposit, the 212.2 GB working copy, the index — is stated in that convention.
+# corpus size — the 802.9 GB deposit, the 212.2 GB working copy, the index — is stated in that convention.
 # Reporting 7.85 here where the dataset card and the Platform Map say 7.5 would put a third number on one
 # file, which is the decay this project files findings about. One convention, named where it is used.
 MB = 1024 ** 2

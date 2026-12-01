@@ -1,17 +1,19 @@
 {
   "repo": "evanniko1/cellarium-corpus",
-  "measured_utc": "2026-10-29T10:09:48Z",
+  "measured_utc": "2026-12-01T11:31:39Z",
   "method": "huggingface_hub list_repo_tree(recursive=True, token=False) -- anonymous, as a downloader sees it",
-  "n_runs": 131,
-  "n_archives": 131,
-  "n_designs": 35,
+  "n_runs": 357,
+  "n_archives": 357,
+  "n_designs": 122,
   "sim_paths": [
     "aadrop",
-    "cellarium"
+    "bv14_no3_anaerobic",
+    "cellarium",
+    "kport5f19"
   ],
-  "total_bytes": 289896485637,
-  "total_gb": 270.0,
+  "total_bytes": 862125873228,
+  "total_gb": 802.9,
   "archives_without_reported_size": 0,
   "n_parquet_files": 1,
-  "n_entries_total": 177
+  "n_entries_total": 492
 }

@@ -343,8 +343,8 @@ reader backend behind gene-level tools. Deep-dive read path (pull raw + wire the
 
 ## The corpus
 
-The raw whole-cell simOut is published as an open Hugging Face dataset: **270.0 GB across 131 run
-archives**, spanning 35 designs. That figure is measured, not asserted — `scripts/verify_dataset_size.py`
+The raw whole-cell simOut is published as an open Hugging Face dataset: **802.9 GB across 357 run
+archives**, spanning 122 designs. That figure is measured, not asserted — `scripts/verify_dataset_size.py`
 lists the public repo anonymously, exactly as a downloader sees it, and writes
 [`data/hf/DATASET_SIZE.json`](data/hf/DATASET_SIZE.json); every document that states a size cites that one
 file, and a test fails if any of them drifts from it.
